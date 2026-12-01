@@ -67,6 +67,9 @@ test('auditor picks Kendari, Raha, and self across three revision rounds; fourth
   const initial = fx.submit('audit_bank_jago', { relatedTaskId: 'ROOT', auditStatus: 'kendala',
     revisionRecipientId: 'KEN', description: 'Periksa bukti saldo' }, { auditProof: [proof] });
   assert.equal(initial.ok, true, initial.message);
+  assert.equal(initial.notificationEventIds.length, 1);
+  assert.equal(fx.ctx.tables.reports.at(-1).record.NotificationEvents[0].recipientId, 'KEN');
+  assert.equal(fx.ctx.tables.reports.at(-1).record.NotificationEvents[0].kind, 'revision_requested');
   assert.equal(fx.task('ROOT').Status, 'selesai');
   const meta = fx.engine.execute('apiGetReportMeta', ['test-jwt']);
   assert.deepEqual(meta.revisionRecipients.map(person => person.id), ['AUD', 'KEN', 'RAH']);
@@ -89,6 +92,9 @@ test('auditor picks Kendari, Raha, and self across three revision rounds; fourth
     assert.equal(recipientMeta.reportTypes.some(type => type.value === 'revisi_audit'), true);
     const submitted = fx.submit('revisi_audit', { relatedTaskId: revision.Id }, { revisionProof: [proof] });
     assert.equal(submitted.ok, true, submitted.message);
+    assert.equal(submitted.notificationEventIds.length, 1);
+    assert.equal(fx.ctx.tables.reports.at(-1).record.NotificationEvents[0].recipientId, 'AUD');
+    assert.equal(fx.ctx.tables.reports.at(-1).record.NotificationEvents[0].kind, 'revision_answer');
     assert.equal(fx.task(revision.Id).Status, 'selesai');
     if (reviewId) assert.equal(submitted.tasks[1].id, reviewId);
     reviewId = submitted.tasks[1].id;
@@ -99,6 +105,7 @@ test('auditor picks Kendari, Raha, and self across three revision rounds; fourth
     const checked = fx.submit('audit_revisi', { relatedTaskId: reviewId, auditStatus: 'kendala',
       revisionRecipientId: nextId, description: 'Masih perlu perbaikan' }, { auditProof: [proof] });
     assert.equal(checked.ok, true, checked.message);
+    assert.equal(checked.notificationEventIds.length, index < 3 ? 1 : 0);
     assert.equal(fx.task(reviewId).Status, 'selesai');
     if (index < 3) assert.equal(checked.tasks[1].taskType, 'revisi_audit');
     else {
@@ -140,6 +147,8 @@ test('revision and answer shortcuts follow assigned active tasks in Dashboard an
     const result = fx.submit('audit_harian', { relatedTaskId: 'AUDIT-' + id, auditStatus: 'kendala',
       revisionFields: ['physicalCash'], description: 'Perbaiki foto kas' }, { auditProof: [proof] });
     assert.equal(result.ok, true, result.message);
+    assert.equal(result.notificationEventIds.length, 1);
+    assert.equal(fx.ctx.tables.reports.at(-1).record.NotificationEvents[0].recipientId, 'KEN');
   }
 
   fx.as('KEN');
@@ -154,6 +163,8 @@ test('revision and answer shortcuts follow assigned active tasks in Dashboard an
   fx.as('KEN');
   const redone = fx.submit('pendapatan_harian', { relatedTaskId: 'SOURCE-ONE' }, { physicalCash: [proof] });
   assert.equal(redone.ok, true, redone.message);
+  assert.equal(redone.notificationEventIds.length, 1);
+  assert.equal(fx.ctx.tables.reports.at(-1).record.NotificationEvents[0].recipientId, 'AUD');
   assert.deepEqual(fx.engine.execute('apiGetReportMeta', ['test-jwt']).revisionAlerts.map(alert => alert.id), ['SOURCE-TWO']);
   fx.as('AUD');
   const answerAlerts = fx.engine.execute('apiGetReportMeta', ['test-jwt']).revisionAlerts;

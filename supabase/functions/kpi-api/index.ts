@@ -856,6 +856,8 @@ function apiCreateNote(token, request, assigneeId) {
     const savedFiles = saveUploadedFileGroups_(files, 'notes/' + noteId);
     const assignee = isInformation ? null : getNoteAssignee_(payload.assigneeId);
     const task = assignee ? createNoteTask_(noteId, noteText, user, assignee, now, savedFiles) : null;
+    const notificationEvents = noteNotificationEvents_(user, noteText, noteId,
+      assignee, mentionedUserIds, task && task.id);
 
     appendObject_('notes', {
       Id: noteId,
@@ -873,12 +875,14 @@ function apiCreateNote(token, request, assigneeId) {
       AssignedToName: assignee ? assignee.Name : '',
       AssignedTaskId: task ? task.id : '',
       AttachmentUrlsJson: JSON.stringify(savedFiles),
-      CommentsJson: '[]'
+      CommentsJson: '[]',
+      NotificationEvents: notificationEvents
     });
 
     touchDataVersion_();
     return ok_({ message: isInformation ? 'Informasi awal aplikasi tersimpan.' : assignee ? 'Note tersimpan dan menjadi tugas.' : 'Note tersimpan.',
-      noteId: noteId, assigned: Boolean(assignee), appInformation: isInformation ? noteText : undefined });
+      noteId: noteId, assigned: Boolean(assignee), appInformation: isInformation ? noteText : undefined,
+      notificationEventIds: notificationEvents.map(function(event) { return event.eventId; }) });
   } catch (error) {
     return fail_(error);
   }
@@ -913,6 +917,13 @@ function apiUpdateNote(token, noteId, patch) {
 
     const mentionedUserIds = textChanged ? noteMentionIds_(updates.text,
       Array.isArray(updates.mentionedUserIds) ? updates.mentionedUserIds : parseJsonSafe_(before.MentionsJson, []), getActiveUsers_()) : null;
+    const parsedOldMentions = parseJsonSafe_(before.MentionsJson, []);
+    const oldMentions = Array.isArray(parsedOldMentions) ? parsedOldMentions : [];
+    const newMentions = textChanged ? mentionedUserIds.filter(function(id) { return oldMentions.indexOf(id) === -1; }) : [];
+    const notificationEvents = newMentions.map(function(id) {
+      return notificationEvent_(id, 'note_tag', before.AssignedTaskId || '', user.Name,
+        'Anda ditandai di Notes KPI.', updates.text, before.Id);
+    });
     const updatedNote = updateObjectById_('notes', id, function(row) {
       if (textChanged) {
         const text = String(updates.text || '').trim();
@@ -923,6 +934,7 @@ function apiUpdateNote(token, noteId, patch) {
         row.MentionsJson = JSON.stringify(mentionedUserIds);
         row.MentionUpdatedAt = toIso_(new Date());
         row.Done = false;
+        row.NotificationEvents = notificationEvents;
       }
 
       if (doneChanged) {
@@ -944,7 +956,8 @@ function apiUpdateNote(token, noteId, patch) {
 
     touchDataVersion_();
     return ok_({ message: 'Note diperbarui.', appInformation: before.NoteType === 'information'
-      ? String((latestAppInformation_() || {}).Text || '') : undefined });
+      ? String((latestAppInformation_() || {}).Text || '') : undefined,
+      notificationEventIds: notificationEvents.map(function(event) { return event.eventId; }) });
   } catch (error) {
     return fail_(error);
   }
@@ -986,6 +999,10 @@ function apiAddNoteComment(token, noteId, commentText, mentionedUserIds) {
     if (!text) throw new Error('Komentar belum diisi.');
     if (text.length > 1000) throw new Error('Komentar maksimal 1000 karakter.');
     const mentions = noteMentionIds_(text, mentionedUserIds, getActiveUsers_());
+    const notificationEvents = mentions.map(function(recipientId) {
+      return notificationEvent_(recipientId, 'note_tag', '', user.Name,
+        'Anda ditandai dalam komentar Notes KPI.', text, id);
+    });
 
     updateObjectById_('notes', id, function(row) {
       const comments = parseJsonSafe_(row.CommentsJson, []);
@@ -995,13 +1012,15 @@ function apiAddNoteComment(token, noteId, commentText, mentionedUserIds) {
         createdByName: user.Name, createdAt: toIso_(new Date())
       });
       row.CommentsJson = JSON.stringify(safeComments);
+      row.NotificationEvents = notificationEvents;
       row.UpdatedAt = new Date();
       row.UpdatedById = user.Id;
       return row;
     });
 
     touchDataVersion_();
-    return ok_({ message: 'Komentar tersimpan.' });
+    return ok_({ message: 'Komentar tersimpan.',
+      notificationEventIds: notificationEvents.map(function(event) { return event.eventId; }) });
   } catch (error) {
     return fail_(error);
   }
@@ -1017,6 +1036,7 @@ function apiEditNoteComment(token, noteId, commentId, commentText, mentionedUser
     if (!text) throw new Error('Komentar belum diisi.');
     if (text.length > 1000) throw new Error('Komentar maksimal 1000 karakter.');
 
+    let notificationEvents = [];
     updateObjectById_('notes', id, function(row) {
       const comments = parseJsonSafe_(row.CommentsJson, []);
       if (!Array.isArray(comments)) throw new Error('Komentar tidak ditemukan.');
@@ -1025,18 +1045,27 @@ function apiEditNoteComment(token, noteId, commentId, commentText, mentionedUser
       if (String(comment.createdById || '') !== user.Id) {
         throw new Error('Hanya penulis komentar yang dapat mengedit komentar ini.');
       }
+      const oldMentions = Array.isArray(comment.mentionedUserIds) ? comment.mentionedUserIds : [];
       comment.text = text;
       comment.mentionedUserIds = noteMentionIds_(text,
         Array.isArray(mentionedUserIds) ? mentionedUserIds : comment.mentionedUserIds, getActiveUsers_());
+      notificationEvents = comment.mentionedUserIds.filter(function(recipientId) {
+        return oldMentions.indexOf(recipientId) === -1;
+      }).map(function(recipientId) {
+        return notificationEvent_(recipientId, 'note_tag', '', user.Name,
+          'Anda ditandai dalam komentar Notes KPI.', text, id);
+      });
       comment.editedAt = toIso_(new Date());
       row.CommentsJson = JSON.stringify(comments);
+      row.NotificationEvents = notificationEvents;
       row.UpdatedAt = new Date();
       row.UpdatedById = user.Id;
       return row;
     });
 
     touchDataVersion_();
-    return ok_({ message: 'Komentar diperbarui.' });
+    return ok_({ message: 'Komentar diperbarui.',
+      notificationEventIds: notificationEvents.map(function(event) { return event.eventId; }) });
   } catch (error) {
     return fail_(error);
   }
@@ -1587,16 +1616,80 @@ function apiSubmitReport(token, request) {
 
     appendObject_('reports', report);
     const taskResults = processReportTasks_(user, report, fields, savedFiles);
+    const notificationEvents = reportRevisionNotificationEvents_(user, report, fields, taskResults, revisionRound);
+    if (notificationEvents.length) updateObjectById_('reports', reportId, function(row) {
+      row.NotificationEvents = notificationEvents;
+      return row;
+    });
 
     touchDataVersion_();
     return ok_({
       message: 'Laporan tersimpan.',
       reportId: reportId,
-      tasks: taskResults
+      tasks: taskResults,
+      notificationEventIds: notificationEvents.map(function(event) { return event.eventId; })
     });
   } catch (error) {
     return fail_(error);
   }
+}
+
+function notificationRecipientForTask_(task) {
+  if (!task) return null;
+  const users = getActiveUsers_();
+  const payload = parseJsonSafe_(task.PayloadJson, {});
+  if (payload.assigneeUserId)
+    return users.find(function(user) { return user.Id === payload.assigneeUserId; }) || null;
+  const matches = users.filter(function(user) {
+    return normalizeName_(user.Name) === normalizeName_(task.AssigneeName);
+  });
+  if (matches.length === 1) return matches[0];
+  const exactRole = matches.filter(function(user) {
+    return normalizeRole_(user.Role) === normalizeRole_(task.AssigneeRole) &&
+      getUserLocation_(user) === normalizeLocation_(task.AssigneeLocation);
+  });
+  return exactRole.length === 1 ? exactRole[0] : null;
+}
+
+function reportRevisionNotificationEvents_(actor, report, fields, taskResults, revisionRound) {
+  const rows = readObjects_('tasks');
+  const byId = Object.fromEntries(rows.map(function(row) { return [row.Id, row]; }));
+  const events = [];
+  const add = function(kind, task, heading, detail) {
+    const recipient = notificationRecipientForTask_(task);
+    if (recipient) events.push(notificationEvent_(recipient.Id, kind, task.Id,
+      actor.Name, heading, detail, report.Id));
+  };
+  const isKendala = fields.auditStatus === 'kendala' ||
+    (Array.isArray(fields.auditBanks) && fields.auditBanks.some(function(bank) { return bank.auditStatus === 'kendala'; }));
+  if (isKendala) {
+    const standalone = taskResults.find(function(item) { return item.taskType === 'revisi_audit'; });
+    if (standalone) {
+      const task = byId[standalone.id];
+      if (task && String(task.Status) === 'berjalan')
+        add('revision_requested', task, 'Tugas KPI perlu direvisi.',
+          task.Title + (fields.description ? '\nKendala: ' + fields.description : ''));
+    } else {
+      const audit = taskResults.find(function(item) {
+        return ['audit_harian', 'audit_kasbon', 'audit_barang_tiba', 'audit_pekanan'].includes(item.taskType);
+      });
+      const source = audit && auditedSourceTask_(byId[audit.id]);
+      const revision = source && parseJsonSafe_(source.PayloadJson, {}).revision;
+      if (source && revision && revision.pending)
+        add('revision_requested', source, 'Laporan KPI perlu direvisi.',
+          source.Title + (revision.reason ? '\nKendala: ' + revision.reason : ''));
+    }
+  }
+  if (report.TaskType === 'revisi_audit' || Number(revisionRound) > 0) {
+    const review = taskResults.find(function(item) {
+      return ['audit_revisi', 'audit_harian', 'audit_kasbon', 'audit_barang_tiba', 'audit_pekanan'].includes(item.taskType);
+    });
+    const reviewTask = review && byId[review.id];
+    if (reviewTask && String(reviewTask.Status) === 'berjalan')
+      add('revision_answer', reviewTask, 'Jawaban revisi KPI telah dikirim untuk diperiksa.',
+        reviewTask.Title + (fields.description ? '\nKeterangan: ' + fields.description : ''));
+  }
+  return events;
 }
 
 function canUserAppendTaskFiles_(user, task, enriched) {
@@ -2409,6 +2502,32 @@ function noteMentionIds_(text, selectedIds, sourceUsers) {
     if (!noteContainsMention_(text, user.Name)) return false;
     return selected.indexOf(user.Id) !== -1 || nameCounts[String(user.Name).trim().toLowerCase()] === 1;
   }).map(function(user) { return user.Id; }).slice(0, 20);
+}
+
+function notificationEvent_(recipientId, kind, taskId, actorName, heading, detail, sourceId) {
+  return {
+    eventId: makeId_('NTF'), recipientId: String(recipientId || ''), kind: String(kind || ''),
+    taskId: String(taskId || ''), sourceId: String(sourceId || ''),
+    message: [String(heading || ''), 'Dari: ' + String(actorName || 'Pengguna KPI'),
+      'Rincian: ' + truncateText_(detail, 900)].join('\n')
+  };
+}
+
+function noteNotificationEvents_(creator, text, noteId, assignee, mentionedUserIds, taskId) {
+  const recipients = new Set();
+  const events = [];
+  if (assignee) {
+    recipients.add(assignee.Id);
+    events.push(notificationEvent_(assignee.Id, 'note_assignment', taskId, creator.Name,
+      'Tugas Notes baru untuk Anda.', text, noteId));
+  }
+  (mentionedUserIds || []).forEach(function(id) {
+    if (recipients.has(id)) return;
+    recipients.add(id);
+    events.push(notificationEvent_(id, 'note_tag', '', creator.Name,
+      'Anda ditandai di Notes KPI.', text, noteId));
+  });
+  return events;
 }
 
 function getNoteMentionsForUser_(sourceNotes, userId, seenIds, limit) {
@@ -6564,7 +6683,7 @@ function normalizeKpiWhatsAppPhone(value) {
   let phone = String(value || '').trim().replace(/[\s()+.-]/g, '');
   if (phone.startsWith('0')) phone = '62' + phone.slice(1);
   else if (phone.startsWith('8')) phone = '62' + phone;
-  if (!/^628[0-9]{7,12}$/.test(phone)) throw new Error('Nomor WA penerima belum valid pada profil SLA.');
+  if (!/^628[0-9]{7,12}$/.test(phone)) throw new Error('Nomor WA penerima belum valid.');
   return phone;
 }
 async function kpiNotificationRpc(name, args) {
@@ -6639,6 +6758,59 @@ async function retryKpiNoteNotifications() {
   return accepted;
 }
 
+async function sendKpiEventNotification(eventId) {
+  let job;
+  let providerAccepted = false;
+  try {
+    const rows = await kpiNotificationRpc('kpi_claim_event_notification', { p_event_id: eventId || null });
+    job = rows[0];
+    if (!job) return { status: 'none' };
+    const users = await restRows('kpi_users', 'select=id,record&id=eq.' + encodeURIComponent(job.recipient_id));
+    const recipient = users.length === 1 && users[0].record;
+    if (!recipient || String(recipient.Active).toLowerCase() === 'false')
+      throw new Error('Penerima notifikasi KPI tidak aktif.');
+    const phone = normalizeKpiWhatsAppPhone(recipient.Phone);
+    const token = Deno.env.get('FONNTE_TOKEN') || Deno.env.get('FONNTE_TOKEN_CADANGAN');
+    if (!token) throw new Error('Konfigurasi WA KPI belum tersedia.');
+    const message = [String(job.message || ''), '',
+      'Untuk: ' + String(recipient.Name || 'Pengguna KPI'),
+      'Buka KPI melalui Lobby SLA untuk melihat rincian:',
+      'https://aplikasisla.vercel.app/'].join('\n');
+    const response = await fetch('https://api.fonnte.com/send', {
+      method: 'POST', headers: { Authorization: token, 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ target: phone, message, countryCode: '0', connectOnly: 'false' }),
+      signal: AbortSignal.timeout(10000)
+    });
+    const result = await response.json();
+    if (!response.ok || result.status !== true)
+      throw new Error('Provider WA belum menerima notifikasi KPI.');
+    providerAccepted = true;
+    const finished = await kpiNotificationRpc('kpi_finish_event_notification', {
+      p_event_id: job.event_id, p_lease_token: job.lease_token, p_accepted: true,
+      p_provider_id: Array.isArray(result.id) ? result.id.join(',') : String(result.id || ''), p_error: ''
+    });
+    if (!finished) throw new Error('Status pengiriman WA belum dapat dicatat.');
+    return { status: 'accepted' };
+  } catch (error) {
+    console.error('KPI event notification:', error.message || 'Gagal memproses antrean.');
+    // Keep an accepted send leased if recording its result failed, as with the older Notes queue.
+    if (job && !providerAccepted) await kpiNotificationRpc('kpi_finish_event_notification', {
+      p_event_id: job.event_id, p_lease_token: job.lease_token, p_accepted: false,
+      p_provider_id: '', p_error: String(error.message || 'Pengiriman belum berhasil.').slice(0, 300)
+    }).catch(() => {});
+    return { status: 'pending' };
+  }
+}
+async function retryKpiEventNotifications() {
+  let accepted = 0;
+  for (let i = 0; i < 20; i++) {
+    const result = await sendKpiEventNotification(null);
+    if (result.status === 'none') break;
+    if (result.status === 'accepted') accepted += 1;
+  }
+  return accepted;
+}
+
 async function downloadFile(id, meta) {
   const response = await fetch(objectUrl(id), { headers: serviceHeaders() });
   if (!response.ok) throw new Error('Lampiran KPI belum tersedia di Supabase.');
@@ -6689,6 +6861,7 @@ Deno.serve(async request => {
       await applyChanges(changes);
       await deleteExpiredKpiSessions();
       await retryKpiNoteNotifications();
+      await retryKpiEventNotifications();
       return jsonResponse({ ok: true, createdTasks: changes.filter(change =>
         change.table === 'kpi_tasks' && change.operation === 'insert').length }, 200, origin);
     }
@@ -6793,11 +6966,17 @@ Deno.serve(async request => {
       }
       throw error;
     }
-    if (action === 'apiCreateNote' && result.assigned && result.noteId) {
-      result.notification = await sendKpiNoteNotification(result.noteId);
-      result.message = result.notification.status === 'accepted'
-        ? 'Note tersimpan, tugas dibuat, dan notifikasi WA diterima untuk dikirim.'
-        : 'Note dan tugas tersimpan. Notifikasi WA masuk antrean untuk dicoba kembali.';
+    if (Array.isArray(result.notificationEventIds) && result.notificationEventIds.length) {
+      const statuses = await Promise.all(result.notificationEventIds.map(sendKpiEventNotification));
+      result.notification = {
+        status: statuses.every(item => item.status === 'accepted') ? 'accepted' : 'pending',
+        accepted: statuses.filter(item => item.status === 'accepted').length,
+        total: statuses.length
+      };
+      if (action === 'apiCreateNote' && result.assigned)
+        result.message = result.notification.status === 'accepted'
+          ? 'Note tersimpan, tugas dibuat, dan notifikasi WA diterima untuk dikirim.'
+          : 'Note dan tugas tersimpan. Notifikasi WA masuk antrean untuk dicoba kembali.';
     }
     return jsonResponse(result, 200, origin);
   } catch (error) {
