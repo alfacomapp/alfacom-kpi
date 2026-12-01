@@ -726,7 +726,8 @@ function apiGetDashboard(token, filters) {
       });
     }
 
-    detailTasks.sort(sortTasks_);
+    const dashboardTaskSort = user.Role === 'manager' ? sortManagerDashboardTasks_ : sortTasks_;
+    detailTasks.sort(dashboardTaskSort);
 
     const taskTypes = uniqueTaskTypes_(selectedCardTasks);
 
@@ -744,7 +745,7 @@ function apiGetDashboard(token, filters) {
       cards: cards,
       selectedCard: selectedCardKey,
       taskTypes: taskTypes,
-      cardTasks: selectedCardTasks.slice().sort(sortTasks_).slice(0, 800),
+      cardTasks: selectedCardTasks.slice().sort(dashboardTaskSort).slice(0, 800),
       tasks: detailTasks.slice(0, 400),
       canEditTaskStatus: user.Role === 'owner' || user.Role === 'auditor' || user.Role === 'manager',
       canEditTaskTimer: user.Role === 'manager'
@@ -3019,6 +3020,13 @@ function sortReportTasksByDeadline_(a, b) {
   const aRemaining = timerValue(a);
   const bRemaining = timerValue(b);
   return aRemaining === bRemaining ? sortTasks_(a, b) : (aRemaining < bRemaining ? -1 : 1);
+}
+
+function sortManagerDashboardTasks_(a, b) {
+  const aDone = a.status !== 'berjalan';
+  const bDone = b.status !== 'berjalan';
+  if (aDone !== bDone) return aDone ? 1 : -1;
+  return aDone ? sortTasks_(a, b) : sortReportTasksByDeadline_(a, b);
 }
 
 function sortTasks_(a, b) {
@@ -5618,15 +5626,17 @@ function validateReportFileLimits_(type, files) {
         const mime = String(file && file.mimeType || '').toLowerCase();
         const data = String(file && file.data || '');
         const encoded = data.includes(',') ? data.slice(data.lastIndexOf(',') + 1) : data;
-        if (!encoded || encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded))
+        if (!file.staged && (!encoded || encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)))
           throw new Error('Data lampiran pendapatan harian tidak valid.');
         const pdfAllowed = field === 'notaAttachments' || field === 'bankProof';
         if (!mime.startsWith('image/') && !(pdfAllowed && mime === 'application/pdf'))
           throw new Error('Jenis lampiran ' + field + ' tidak sesuai.');
-        if (mime === 'application/pdf' && !encoded.startsWith('JVBERi0'))
+        if (mime === 'application/pdf' && !file.staged && !encoded.startsWith('JVBERi0'))
           throw new Error('Lampiran PDF harus berupa PDF yang valid.');
-        const size = Math.floor(encoded.length * 3 / 4) - (encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0);
-        if (size < 1) throw new Error('Lampiran pendapatan harian kosong.');
+        const size = file.staged ? Number(file.size) :
+          Math.floor(encoded.length * 3 / 4) - (encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0);
+        if (!Number.isSafeInteger(size) || size < 1 || size > 10 * 1024 * 1024)
+          throw new Error('Ukuran lampiran pendapatan harian tidak valid.');
         combined.push({ size: size });
       });
     });
@@ -6101,6 +6111,13 @@ function fail_(error) {
   function saveUploadedFiles_(files) {
     const stamp = Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyyMMdd_HHmmss');
     return files.map((file, index) => {
+      if (file && file.staged === true) {
+        const id = String(file.id || '');
+        if (!ctx.allowedStagedFileIds || !ctx.allowedStagedFileIds.has(id))
+          throw new Error('Lampiran sementara tidak valid. Pilih ulang file lalu kirim kembali.');
+        return { id, name: String(file.name || 'upload'), url: '',
+          mimeType: String(file.mimeType || 'application/octet-stream'), size: Number(file.size) };
+      }
       const data = String(file.data || '');
       const base64 = data.includes(',') ? data.slice(data.lastIndexOf(',') + 1) : data;
       const size = Math.floor(base64.length * 3 / 4) - (base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0);
@@ -6440,6 +6457,65 @@ function objectUrl(id) {
   return PROJECT_URL + '/storage/v1/object/kpi-uploads/' +
     String(id).split('/').map(encodeURIComponent).join('/');
 }
+const DAILY_REPORT_FILE_FIELDS = new Set(['physicalCash', 'cashierState', 'notaAttachments', 'bankProof']);
+function safeStagedFileName(name) {
+  return String(name || 'upload').normalize('NFKD').replace(/[^A-Za-z0-9._-]+/g, '_')
+    .replace(/^[_\.]+|[_\.]+$/g, '').slice(0, 120) || 'upload';
+}
+let stagedFileSigningKey;
+async function signStagedFile(file, login) {
+  stagedFileSigningKey ||= crypto.subtle.importKey('raw', new TextEncoder().encode(SECRET_KEY),
+    { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const key = await stagedFileSigningKey;
+  const message = [login, file.id, file.name, file.mimeType, file.size, file.expiresAt].join('\n');
+  const signature = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(message));
+  return Array.from(new Uint8Array(signature), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+async function stageDailyReportFile(request, identity, origin, url) {
+  if (!['admin_kendari', 'admin_raha'].includes(identity.role))
+    throw new Error('Unggah laporan pendapatan harian hanya untuk Admin Kendari dan Raha.');
+  const field = String(url.searchParams.get('field') || '');
+  const name = safeStagedFileName(url.searchParams.get('name') || 'upload');
+  const mimeType = String(request.headers.get('content-type') || '').split(';')[0].toLowerCase();
+  if (!DAILY_REPORT_FILE_FIELDS.has(field)) throw new Error('Bagian lampiran tidak dikenal.');
+  if (!mimeType.startsWith('image/') && !(['notaAttachments', 'bankProof'].includes(field) && mimeType === 'application/pdf'))
+    throw new Error('Jenis lampiran tidak sesuai.');
+  const declaredSize = Number(request.headers.get('content-length') || 0);
+  if (declaredSize > 10 * 1024 * 1024) throw new Error('Satu lampiran maksimal 10 MB.');
+  const bytes = new Uint8Array(await request.arrayBuffer());
+  if (!bytes.length || bytes.length > 10 * 1024 * 1024) throw new Error('Lampiran kosong atau melebihi 10 MB.');
+  if (mimeType === 'application/pdf' && String.fromCharCode(...bytes.subarray(0, 5)) !== '%PDF-')
+    throw new Error('Lampiran PDF tidak valid.');
+  const file = { id: 'report-staging/' + safeStagedFileName(identity.login) + '/' + crypto.randomUUID() + '/' + name,
+    name, mimeType, size: bytes.length, staged: true, expiresAt: Date.now() + 7 * 86400000 };
+  const response = await fetch(objectUrl(file.id), {
+    method: 'POST', headers: { ...serviceHeaders(mimeType), 'x-upsert': 'false' }, body: bytes
+  });
+  if (!response.ok) throw new Error('Lampiran ' + name + ' gagal diunggah (' + response.status + ').');
+  file.signature = await signStagedFile(file, identity.login);
+  return jsonResponse({ ok: true, file }, 200, origin);
+}
+async function validateStagedDailyReportFiles(payload, identity) {
+  const allowed = new Set();
+  if (!payload || payload.type !== 'pendapatan_harian') return allowed;
+  for (const [field, files] of Object.entries(payload.files || {})) {
+    if (!DAILY_REPORT_FILE_FIELDS.has(field) || !Array.isArray(files)) continue;
+    for (const file of files) {
+      if (!file || file.staged !== true) continue;
+      const id = String(file.id || '');
+      const size = Number(file.size);
+      const expiresAt = Number(file.expiresAt);
+      if (!id.startsWith('report-staging/' + safeStagedFileName(identity.login) + '/') ||
+          !/^report-staging\/[A-Za-z0-9._-]+\/[0-9a-f-]{36}\/[A-Za-z0-9._-]+$/.test(id) ||
+          !Number.isSafeInteger(size) || size < 1 || size > 10 * 1024 * 1024 ||
+          !Number.isSafeInteger(expiresAt) || expiresAt < Date.now() || expiresAt > Date.now() + 7 * 86400000 ||
+          !sameSecret(String(file.signature || ''), await signStagedFile(file, identity.login)))
+        throw new Error('Lampiran sementara tidak valid atau kedaluwarsa. Pilih ulang file lalu kirim kembali.');
+      allowed.add(id);
+    }
+  }
+  return allowed;
+}
 async function uploadFiles(files) {
   const uploaded = [];
   try {
@@ -6580,6 +6656,12 @@ Deno.serve(async request => {
     return jsonResponse({ ok: false, message: 'Origin tidak diizinkan.' }, 403, origin);
   try {
     if (!SECRET_KEY || !PUBLIC_KEY) throw new Error('Konfigurasi Supabase belum siap.');
+    const requestUrl = new URL(request.url);
+    if (requestUrl.searchParams.get('upload') === 'daily-report-file') {
+      const uploadJwt = /^Bearer (.+)$/i.exec(request.headers.get('authorization') || '')?.[1] || '';
+      const uploadIdentity = await verifyKpiSession(uploadJwt);
+      return await stageDailyReportFile(request, uploadIdentity, origin, requestUrl);
+    }
     const body = await request.json();
     const action = String(body.action || '');
     const args = Array.isArray(body.args) ? body.args : [];
@@ -6629,7 +6711,8 @@ Deno.serve(async request => {
     const notePasswordVerified = Boolean(notePatch && Object.prototype.hasOwnProperty.call(notePatch, 'done'));
     if (notePasswordVerified) await verifyNotePassword(identity, notePatch.password);
 
-    const tableKeys = action === 'apiGetSession' ? ['users', 'notes'] : action === 'apiLogout'
+    const tableKeys = action === 'apiGetSession' ? ['users', 'notes'] : action === 'apiSubmitReport'
+      ? ['users', 'reports', 'tasks'] : action === 'apiLogout'
       ? ['users'] : action === 'apiMarkNoteMentionsSeen'
         ? ['users', 'notes', 'tasks'] : action === 'apiLogActivity'
         ? ['users', 'activityLogs'] : ['apiUpdateProfile', 'apiUpdateTaskColumnPreferences', 'apiSaveKpiCardOrder'].includes(action)
@@ -6662,6 +6745,7 @@ Deno.serve(async request => {
     }
     const ctx = { jwt, expiresAt: identity.expiresAt, userRecord, notePasswordVerified, tables,
       validatedNewLogin,
+      allowedStagedFileIds: action === 'apiSubmitReport' ? await validateStagedDailyReportFiles(args[1], identity) : new Set(),
       recoverScheduledTasks: action === 'apiGetDashboard' || action === 'apiGetReportMeta',
       original: originalTables, absensi, leaveRequests, uploads: [], maxSeq: 0, version: 0 };
     const engine = createKpiEngine(ctx);

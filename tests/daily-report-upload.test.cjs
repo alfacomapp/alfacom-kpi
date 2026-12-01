@@ -13,10 +13,11 @@ const sandbox = {
 vm.createContext(sandbox); vm.runInContext(source, sandbox);
 const image = (name = 'proof.jpg', size = 3) => ({ name, mimeType: 'image/jpeg', size, data: Buffer.alloc(size, 1).toString('base64') });
 const pdf = () => ({ name: 'nota.pdf', mimeType: 'application/pdf', size: 12, data: Buffer.from('%PDF-1.7\nEOF').toString('base64') });
-function engine(location = 'kendari') {
+function engine(location = 'kendari', allowedStagedFileIds = new Set()) {
   const user = { Id: 'U1', Username: location, Name: 'Admin ' + location, Role: 'admin_' + location, Location: location, Active: true };
   const tables = { users: [{ id: 'U1', record: user, revision: 1, seq: 1 }], notes: [], reports: [], tasks: [], activityLogs: [] };
-  return sandbox.createKpiEngine({ jwt: 'test.jwt.token', expiresAt: Date.now() + 600000, userRecord: user, tables, original: structuredClone(tables), absensi: [], uploads: [], maxSeq: 1, version: 0 });
+  return sandbox.createKpiEngine({ jwt: 'test.jwt.token', expiresAt: Date.now() + 600000, userRecord: user,
+    tables, original: structuredClone(tables), absensi: [], uploads: [], maxSeq: 1, version: 0, allowedStagedFileIds });
 }
 const files = () => ({ physicalCash: [image('cash.jpg')], cashierState: [image('cashier.jpg')], notaAttachments: [image('nota.jpg')] });
 function submit(e, attachments = files(), amount = 100000) {
@@ -120,4 +121,38 @@ test('every daily photo and PDF uses Supabase Storage with unique object ids', a
     assert.equal(requests[i].method, 'POST'); assert.equal(requests[i].headers['x-upsert'], 'false');
     assert.equal(Buffer.from(requests[i].body).toString('base64'), e.uploads()[i].base64);
   }
+});
+
+test('four large daily photos upload separately and a past-date report stores only signed references', async () => {
+  const calls = [];
+  sandbox.fetch = async (url, options) => { calls.push({ url, options }); return Response.json({ Key: String(url) }); };
+  const identity = { role: 'admin_kendari', login: 'kendari' };
+  const groups = { physicalCash: [], cashierState: [], notaAttachments: [] };
+  for (const [index, field] of ['physicalCash', 'cashierState', 'notaAttachments', 'notaAttachments'].entries()) {
+    const bytes = Buffer.alloc(2300000, index + 1);
+    const url = new URL('https://example.supabase.co/functions/v1/kpi-api?upload=daily-report-file');
+    url.searchParams.set('field', field); url.searchParams.set('name', 'foto-' + index + '.jpg');
+    const request = new Request(url, { method: 'POST', headers: { 'content-type': 'image/jpeg' }, body: bytes });
+    const response = await sandbox.stageDailyReportFile(request, identity, '', url);
+    assert.equal(response.status, 200);
+    groups[field].push((await response.json()).file);
+  }
+  assert.equal(calls.length, 4);
+  assert.equal(calls.reduce((sum, call) => sum + call.options.body.length, 0), 9200000);
+  const allowed = await sandbox.validateStagedDailyReportFiles({ type: 'pendapatan_harian', files: groups }, identity);
+  assert.equal(allowed.size, 4);
+  const e = engine('kendari', allowed);
+  const result = e.execute('apiSubmitReport', ['test.jwt.token', {
+    type: 'pendapatan_harian', fields: { amount: 100000, reportDate: '2026-11-29' }, files: groups
+  }]);
+  assert.equal(result.ok, true, result.message);
+  assert.equal(e.uploads().length, 0);
+  const report = e.changes().find(row => row.table === 'kpi_reports').record;
+  assert.equal(JSON.parse(report.AttachmentUrlsJson).notaAttachments.length, 2);
+  assert.equal(e.authorizeFile(groups.physicalCash[0].id).size, 2300000);
+  const tampered = structuredClone(groups);
+  tampered.physicalCash[0].size = 1;
+  await assert.rejects(sandbox.validateStagedDailyReportFiles({ type: 'pendapatan_harian', files: tampered }, identity), /tidak valid/);
+  const unauthorized = engine();
+  assert.equal(submit(unauthorized, groups).ok, false);
 });

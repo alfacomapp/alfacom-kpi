@@ -7,6 +7,8 @@ const crypto = require('node:crypto');
 const source = fs.readFileSync(path.join(__dirname, 'index.ts'), 'utf8');
 const engineSource = source.slice(0, source.indexOf('\nconst PROJECT_URL'));
 const createKpiEngine = new Function('crypto', engineSource + '\nreturn createKpiEngine;')(crypto);
+const managerSortSource = source.slice(source.indexOf('function sortReportTasksByDeadline_('), source.indexOf('function canUserSeeTask_('));
+const sortManagerDashboardTasks = new Function(managerSortSource + '\nreturn sortManagerDashboardTasks_;')();
 
 const stamp = '2026-09-15T08:00:00.000Z';
 const period = { month: 9, year: 2026 };
@@ -61,6 +63,18 @@ function engineFor(currentUser, users, notes = [], tasks = [], leaveRequests = [
   };
   return { engine: createKpiEngine(ctx), ctx };
 }
+
+test('manager dashboard API ranks active tasks by remaining time before finished tasks', () => {
+  const tasks = [
+    { id: 'done', status: 'selesai', kpiStatus: 'tepat_waktu', timer: { calendarRemainingMs: 0 } },
+    { id: 'far', status: 'berjalan', kpiStatus: 'berjalan', timer: { calendarRemainingMs: 86400000 } },
+    { id: 'late', status: 'berjalan', kpiStatus: 'meleset', timer: { calendarRemainingMs: -1000 } },
+    { id: 'near', status: 'berjalan', kpiStatus: 'berjalan', timer: { calendarRemainingMs: 60000 } },
+    { id: 'none', status: 'berjalan', kpiStatus: 'berjalan', timer: { noDeadline: true } }
+  ];
+  assert.deepEqual(tasks.sort(sortManagerDashboardTasks).map(task => task.id),
+    ['near', 'far', 'none', 'late', 'done']);
+});
 
 test('manager information note becomes the next login popup text for every user', () => {
   const manager = user('mgr-info', 'Manager', 'manager', 'all');

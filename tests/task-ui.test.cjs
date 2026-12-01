@@ -20,6 +20,24 @@ test('report task cards show nearest active deadline first and overdue tasks las
   assert.deepEqual(tasks.sort(sort).map(task => task.id), ['soon', 'far', 'none', 'late2', 'late']);
 });
 
+test('manager dashboard orders every selected user card by nearest running deadline', () => {
+  const app = ui();
+  app.state.user = { Role: 'manager' };
+  const tasks = [
+    { id: 'late', status: 'berjalan', kpiStatus: 'meleset', timer: { calendarRemainingMs: -1000 } },
+    { id: 'far', status: 'berjalan', kpiStatus: 'berjalan', timer: { calendarRemainingMs: 86400000 } },
+    { id: 'done', status: 'selesai', kpiStatus: 'tepat_waktu', timer: { calendarRemainingMs: 0 } },
+    { id: 'soon', status: 'berjalan', kpiStatus: 'berjalan', timer: { calendarRemainingMs: 3600000 } },
+    { id: 'none', status: 'berjalan', kpiStatus: 'berjalan', timer: { noDeadline: true } }
+  ];
+  for (const selectedCard of ['kendari', 'raha', 'sales_director']) {
+    app.state.selectedCard = selectedCard;
+    app.state.dashboard = { cardTasks: tasks };
+    assert.deepEqual(Array.from(app.currentDetailTasks(), task => task.id),
+      ['soon', 'far', 'none', 'late', 'done']);
+  }
+});
+
 test('revision shortcuts cycle through the matching report cards and open their history', () => {
   const app = ui();
   const visits = [];

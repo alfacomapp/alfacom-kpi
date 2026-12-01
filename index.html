@@ -5529,6 +5529,12 @@
         });
       }
       return tasks.sort(function(a, b) {
+        if (state.user && state.user.Role === 'manager') {
+          const aDone = a.status !== 'berjalan';
+          const bDone = b.status !== 'berjalan';
+          if (aDone !== bDone) return aDone ? 1 : -1;
+          if (!aDone) return sortReportTaskCards(a, b);
+        }
         const aDate = Date.parse(a.createdAt || a.startedAt || '') || 0;
         const bDate = Date.parse(b.createdAt || b.startedAt || '') || 0;
         return bDate - aDate || String(b.id || '').localeCompare(String(a.id || ''));
@@ -7626,6 +7632,9 @@
       setBusy('submitReportButton', true);
       collectReportPayload()
         .then(function(payload) {
+          return payload.type === 'pendapatan_harian' ? stageDailyReportFiles(payload) : payload;
+        })
+        .then(function(payload) {
           return api('apiSubmitReport', state.token, payload);
         })
         .then(function() {
@@ -7637,6 +7646,37 @@
         .finally(function() {
           setBusy('submitReportButton', false);
         });
+    }
+
+    async function stageDailyReportFiles(payload) {
+      const files = {};
+      const entries = Object.entries(payload.files || {}).flatMap(function(pair) {
+        return (pair[1] || []).map(function(file) { return { field: pair[0], file: file }; });
+      });
+      const totalBytes = entries.reduce(function(sum, entry) { return sum + entry.file.size; }, 0);
+      if (entries.length > 50 || totalBytes > 10 * 1048576)
+        throw new Error('Lampiran laporan maksimal 50 file dan total 10 MB.');
+      const status = document.querySelector('[data-bank-upload-status]');
+      for (let index = 0; index < entries.length; index += 1) {
+        const entry = entries[index];
+        if (status) status.textContent = 'Mengunggah lampiran ' + (index + 1) + '/' + entries.length + '...';
+        const url = new URL(KPI_API_URL);
+        url.searchParams.set('upload', 'daily-report-file');
+        url.searchParams.set('field', entry.field);
+        url.searchParams.set('name', entry.file.name || 'upload');
+        const response = await fetch(url.toString(), {
+          method: 'POST',
+          headers: { 'apikey': SUPABASE_PUBLISHABLE_KEY, 'Authorization': 'Bearer ' + state.token,
+            'Content-Type': entry.file.type || 'application/octet-stream' },
+          body: entry.file
+        });
+        const result = await response.json().catch(function() { return null; });
+        if (!response.ok || !result || !result.ok || !result.file)
+          throw new Error(result && result.message || 'Lampiran gagal diunggah. Periksa koneksi lalu kirim kembali.');
+        (files[entry.field] ||= []).push(result.file);
+      }
+      if (status) status.textContent = 'Lampiran terkirim. Menyimpan laporan...';
+      return { type: payload.type, fields: payload.fields, files: files };
     }
 
     async function collectReportPayload() {
@@ -7723,9 +7763,12 @@
       if (usesPreparedReportUploads()) {
         const prepared = await (bankUploadPreparation.promise || refreshBankUploadPreparation());
         for (const entry of prepared.entries) {
-          const payloads = await readFiles([entry.file], 10);
           const field = auditFileFields[entry.field] || entry.field;
-          (files[field] ||= []).push(payloads[0]);
+          if (type === 'pendapatan_harian') (files[field] ||= []).push(entry.file);
+          else {
+            const payloads = await readFiles([entry.file], 10);
+            (files[field] ||= []).push(payloads[0]);
+          }
         }
         return { type: type, fields: fields, files: files };
       }
