@@ -82,6 +82,17 @@ test('investor submission rejects duplicates, unknown checks and unrelated proof
   assert.equal(ctx.tables.reports.length, 0);
 });
 
+test('historical investor task completed under four-check format keeps its original count', () => {
+  const checks = Object.fromEntries(ids.slice(0, 4).map(checkId => [checkId, { auditStatus: 'aman' }]));
+  const oldTask = { ...task('INV-OLD', 'laporan_investor', { investorChecks: checks }),
+    Status: 'selesai', KpiStatus: 'tepat_waktu', CompletedAt: '2026-10-15T00:00:00.000Z' };
+  const { engine } = fixture([oldTask]);
+  const dashboard = engine.execute('apiGetDashboard', ['test-jwt', { month: 10, year: 2026, cardKey: 'auditor' }]);
+  assert.equal(dashboard.ok, true, dashboard.message);
+  const detail = dashboard.cardTasks.find(item => item.id === 'INV-OLD').detailText;
+  assert.match(detail, /Tugas investor disetor: 4\/4 \(format sebelumnya\)/);
+});
+
 test('identical arrival summary is not repeated in shipment task detail', () => {
   const summary = '1. Supplier: Thomex mandonga\n   1) Barang: Adaptor | Harga: Rp 27.000';
   const { engine } = fixture([task('SHIP-1', 'rincian_barang_tiba', { source: 'kendari', destination: 'raha',

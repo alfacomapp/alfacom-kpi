@@ -3115,8 +3115,11 @@ function buildTaskDetailText_(task, payload) {
     const checks = detail.investorChecks || {};
     const ids = Object.keys(INVESTOR_CHECK_LABELS);
     const completed = ids.filter(function(id) { return Boolean(checks[id]); });
+    const legacyCompleted = String(task.Status || '') === 'selesai' &&
+      completed.length === ids.length - 1 && !checks.penjualan_kredit_bersih;
     if (String(task.Status || 'berjalan') === 'berjalan' || completed.length) {
-      parts.push('Tugas investor disetor: ' + completed.length + '/' + ids.length);
+      parts.push('Tugas investor disetor: ' + completed.length + '/' +
+        (legacyCompleted ? ids.length - 1 : ids.length) + (legacyCompleted ? ' (format sebelumnya)' : ''));
     }
     completed.forEach(function(id) {
       parts.push('- ' + INVESTOR_CHECK_LABELS[id] + ': ' + String(checks[id].auditStatus || '-'));
