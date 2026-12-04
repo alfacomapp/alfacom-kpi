@@ -106,6 +106,19 @@ test('report task filter and weekly bank date inputs are present', () => {
   }
 });
 
+test('Manager Bank Jago audit uses the dark-date calendar for reported days', () => {
+  const app = ui();
+  app.elements.reportType.value = 'audit_bank_jago';
+  const date = app.REPORT_FORMS.audit_bank_jago.find(field => field.field === 'reportDate');
+  assert.equal(date.required, true);
+  assert.match(app.renderField(date), /data-bank-calendar-input="reportDate" type="text"[^>]*readonly required/);
+  assert.match(app.renderField(date), /data-bank-calendar="reportDate"/);
+  const markup = app.bankCalendarMarkup('reportDate', 2026, 12,
+    [{ start: '2026-12-01', end: '2026-12-01' }], '', '');
+  assert.match(markup, /class="bank-calendar-day reported"[^>]*data-bank-calendar-day="2026-12-01"[^>]*disabled/);
+  assert.match(markup, /Audit Bank Jago tanggal ini sudah dilaporkan/);
+});
+
 test('Task Manager filters running tasks by type and Makassar calendar month', () => {
   const app = ui();
   app.state.managerData = { tasks: [
@@ -755,7 +768,7 @@ test('note reaction picker contains exactly the seven allowed emojis', () => {
 });
 
 
-test('dated report forms select a numbered task and default to the current period', () => {
+test('period report forms select a numbered task and Bank Jago audit selects its reported date', () => {
   const app = ui();
   const now = new Date();
   assert.equal(app.state.reportFormMonth, now.getMonth() + 1);
@@ -770,7 +783,7 @@ test('dated report forms select a numbered task and default to the current perio
   ];
   for (const type of types) {
     const form = app.REPORT_FORMS[type];
-    assert.equal(form.some(field => field.field === 'reportDate'), false, type);
+    assert.equal(form.some(field => field.field === 'reportDate'), type === 'audit_bank_jago', type);
     assert.equal(form.find(field => field.field === 'relatedTaskId').required, true, type);
   }
   const task = { startedAt: new Date(now.getFullYear(), now.getMonth(), 8, 12).toISOString() };
@@ -806,7 +819,7 @@ test('barang-tiba proof is optional in the form and cash total renders only for 
   assert.doesNotMatch(app.renderTaskDetail(task), /Total kas bank/);
 });
 
-test('investor form explains four checks and allows optional proof per selected task', () => {
+test('investor form explains five checks and allows optional proof per selected task', () => {
   const app = ui();
   const fields = app.REPORT_FORMS.laporan_investor;
   assert.equal(fields.some(field => field.field === 'reportProof'), false);
@@ -815,12 +828,14 @@ test('investor form explains four checks and allows optional proof per selected 
   assert.match(select.help, /Cek pegangan karyawan/);
   assert.match(select.help, /Validasi sales/);
   assert.match(select.help, /laporan Bank Jago/);
+  assert.match(select.help, /5\. Pastikan bulan yang akan di laporkan sudah bersih dari penjualan kredit\./);
   app.state.user = { Id: 'AUD', Name: 'Auditor', Role: 'auditor', Location: 'all' };
   app.state.reportMeta = { openTasks: [] };
   assert.match(app.renderField(select), /class="investor-help"/);
   app.state.investorCheckSeq = 0;
   const html = app.renderField(fields.find(field => field.kind === 'investorTasks'));
   assert.match(html, /Tambahkan tugas/);
+  assert.match(html, /setelah kelimanya disetor/);
   assert.match(html, /Bukti hasil pemeriksaan \(opsional\)/);
   assert.doesNotMatch(html, /type="file"[^>]*required/);
 });

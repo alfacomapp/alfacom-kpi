@@ -3200,7 +3200,7 @@
       profil: ['Profil', 'Data akun dan password']
     };
 
-    const CLIENT_CACHE_VERSION = '2026-11-17-bank-calendar-lock';
+    const CLIENT_CACHE_VERSION = '2026-12-04-investor-audit-calendar';
     const ACTIVITY_LOG_ACTIONS = {
       note_edit: true,
       note_delete: true
@@ -3223,7 +3223,8 @@
       ['analisa_laba_jual', 'Cek analisa laba jual'],
       ['pegangan_karyawan', 'Cek pegangan karyawan di masing-masing akun piutang mereka'],
       ['validasi_sales', 'Validasi sales kirim ke Abu Caca untuk cek'],
-      ['laporan_bank_jago', 'Pastikan laporan Bank Jago sudah terinput pada bulan yang mau dilaporkan laba ruginya']
+      ['laporan_bank_jago', 'Pastikan laporan Bank Jago sudah terinput pada bulan yang mau dilaporkan laba ruginya'],
+      ['penjualan_kredit_bersih', 'Pastikan bulan yang akan di laporkan sudah bersih dari penjualan kredit.']
     ];
     const AUDIT_SOURCE_TYPES = { audit_harian: 'pendapatan_harian', audit_kasbon: 'kasbon_di_atas_limit',
       audit_barang_tiba: 'rincian_barang_tiba', audit_pekanan: 'laporan_akun_bank' };
@@ -3349,6 +3350,7 @@
       ],
       audit_bank_jago: [
         { kind: 'taskSelect', field: 'relatedTaskId', label: 'Nomor tugas terkait', required: true, match: ['audit_bank_jago'], full: true },
+        { kind: 'date', field: 'reportDate', label: 'Tanggal yang dilaporkan', required: true, noDefault: true },
         { kind: 'select', field: 'auditStatus', label: 'Status', required: true, options: [['', 'Pilih status'], ['aman', 'Aman'], ['kendala', 'Kendala']] },
         { kind: 'revisionRecipient', field: 'revisionRecipientId' },
         { kind: 'file', field: 'auditProof', label: 'Bukti laporan audit Bank Jago', required: true, multiple: true, max: 10, accept: 'image/*,application/pdf' },
@@ -7071,6 +7073,11 @@
     }
 
     function bankCalendarRanges() {
+      if (byId('reportType').value === 'audit_bank_jago') {
+        return (state.reportMeta && state.reportMeta.auditBankJagoReportedDates || []).map(function(day) {
+          return { start: day, end: day };
+        });
+      }
       const bank = document.querySelector('[data-field="bankName"]')?.value || '';
       const taskId = document.querySelector('[data-field="relatedTaskId"]')?.value || '';
       return (state.reportMeta && state.reportMeta.bankReportedRanges || []).filter(function(range) {
@@ -7098,6 +7105,17 @@
     }
 
     function updateBankReportedRanges() {
+      if (byId('reportType').value === 'audit_bank_jago') {
+        const input = document.querySelector('[data-field="reportDate"]');
+        const blocked = input && bankCalendarRanges().some(function(range) {
+          return range.start === input.value;
+        });
+        const error = document.querySelector('[data-bank-calendar-error]');
+        if (error) error.textContent = blocked ? 'Tanggal ini sudah dilaporkan.' : '';
+        if (input) input.setAttribute('aria-invalid', String(Boolean(blocked)));
+        renderBankCalendar();
+        return;
+      }
       if (byId('reportType').value !== 'laporan_akun_bank') return;
       const bank = document.querySelector('[data-field="bankName"]')?.value || '';
       const taskId = document.querySelector('[data-field="relatedTaskId"]')?.value || '';
@@ -7135,7 +7153,8 @@
       const days = Array.from({ length: daysInMonth }, function(_, index) {
         const day = year + '-' + pad2(month) + '-' + pad2(index + 1);
         const reason = bankCalendarDayState(day, field, ranges, startValue);
-        const title = reason === 'reported' ? 'Sudah dilaporkan untuk bank ini' :
+        const title = reason === 'reported' ? (field === 'reportDate'
+          ? 'Audit Bank Jago tanggal ini sudah dilaporkan' : 'Sudah dilaporkan untuk bank ini') :
           reason === 'before-start' ? 'Sebelum tanggal mulai' :
             reason === 'crosses-reported' ? 'Rentang melewati tanggal yang sudah dilaporkan' : formatBankCalendarDay(day);
         return `<button type="button" class="bank-calendar-day${reason === 'reported' ? ' reported' : ''}${day === selectedValue ? ' selected' : ''}"
@@ -7151,7 +7170,7 @@
     }
 
     function renderBankCalendar() {
-      ['reportStartDate', 'reportEndDate'].forEach(function(field) {
+      ['reportStartDate', 'reportEndDate', 'reportDate'].forEach(function(field) {
         const calendar = document.querySelector('[data-bank-calendar="' + field + '"]');
         const input = document.querySelector('[data-bank-calendar-input="' + field + '"]');
         if (!calendar || !input) return;
@@ -7172,9 +7191,9 @@
     }
 
     function toggleBankCalendar(field) {
-      if (!['reportStartDate', 'reportEndDate'].includes(field)) return;
+      if (!['reportStartDate', 'reportEndDate', 'reportDate'].includes(field)) return;
       if (state.bankCalendarField === field) { state.bankCalendarField = ''; renderBankCalendar(); return; }
-      if (!document.querySelector('[data-field="bankName"]')?.value) {
+      if (field !== 'reportDate' && !document.querySelector('[data-field="bankName"]')?.value) {
         toast('Pilih bank yang dilaporkan sebelum membuka kalender.');
         return;
       }
@@ -7353,8 +7372,10 @@
         `;
       }
 
-      if (field.kind === 'date' && byId('reportType').value === 'laporan_akun_bank' &&
-          (field.field === 'reportStartDate' || field.field === 'reportEndDate')) {
+      if (field.kind === 'date' && (
+          byId('reportType').value === 'laporan_akun_bank' &&
+          (field.field === 'reportStartDate' || field.field === 'reportEndDate') ||
+          byId('reportType').value === 'audit_bank_jago' && field.field === 'reportDate')) {
         return `<div class="field bank-date-field">
           <label for="bank-date-${escapeAttr(field.field)}">${escapeHtml(field.label)} *</label>
           <div class="bank-date-control">
@@ -7362,7 +7383,7 @@
             <button class="btn btn-ghost btn-mini" type="button" data-bank-calendar-open="${escapeAttr(field.field)}" aria-label="Buka kalender ${escapeAttr(field.label)}" title="Buka kalender">&#128197;</button>
           </div>
           <div class="bank-calendar" data-bank-calendar="${escapeAttr(field.field)}" role="group" aria-label="Kalender ${escapeAttr(field.label)}" hidden></div>
-          ${field.field === 'reportEndDate' ? '<small class="bank-calendar-error" data-bank-calendar-error aria-live="polite"></small>' : ''}
+          ${field.field === 'reportEndDate' || field.field === 'reportDate' ? '<small class="bank-calendar-error" data-bank-calendar-error aria-live="polite"></small>' : ''}
         </div>`;
       }
 
@@ -7412,7 +7433,7 @@
       if (field.kind === 'investorTasks') {
         return `<div class="field full audit-bank-field" data-investor-check-root>
           <label>Hasil pemeriksaan tugas investor</label>
-          <small>Pilih tugas yang sudah dikerjakan. Satu kiriman dapat berisi 1 sampai 4 tugas; tugas investor selesai setelah keempatnya disetor. Bukti hasil pemeriksaan opsional.</small>
+          <small>Pilih tugas yang sudah dikerjakan. Satu kiriman dapat berisi 1 sampai 5 tugas; tugas investor selesai setelah kelimanya disetor. Bukti hasil pemeriksaan opsional.</small>
           <div class="audit-bank-list" data-investor-check-list>${renderInvestorCheckRow()}</div>
           <div class="shipment-add-row"><button class="btn btn-ghost shipment-add-button" type="button" data-add-investor-check>+ Tambahkan tugas</button></div>
         </div>`;
@@ -7695,6 +7716,12 @@
         if (bankCalendarRanges().some(function(range) {
           return effective.start <= range.end && effective.end >= range.start;
         })) throw new Error('Rentang tanggal melewati tanggal gelap yang sudah dilaporkan untuk bank ini.');
+      }
+      if (type === 'audit_bank_jago') {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(fields.reportDate || ''))
+          throw new Error('Pilih tanggal laporan audit Bank Jago dari kalender.');
+        if (bankCalendarRanges().some(function(range) { return range.start === fields.reportDate; }))
+          throw new Error('Tanggal audit Bank Jago ini sudah dilaporkan. Pilih tanggal lain.');
       }
       if (AUDIT_SOURCE_TYPES[type] && type !== 'audit_pekanan' && fields.auditStatus === 'kendala') {
         fields.revisionFields = Array.from(document.querySelectorAll('[data-revision-checklist] [data-revision-choice]:checked'))

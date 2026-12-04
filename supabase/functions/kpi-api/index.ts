@@ -317,7 +317,8 @@ const INVESTOR_CHECK_LABELS = {
   analisa_laba_jual: 'Cek analisa laba jual',
   pegangan_karyawan: 'Cek pegangan karyawan di masing-masing akun piutang mereka',
   validasi_sales: 'Validasi sales kirim ke Abu Caca untuk cek',
-  laporan_bank_jago: 'Pastikan laporan Bank Jago sudah terinput pada bulan yang mau dilaporkan laba ruginya'
+  laporan_bank_jago: 'Pastikan laporan Bank Jago sudah terinput pada bulan yang mau dilaporkan laba ruginya',
+  penjualan_kredit_bersih: 'Pastikan bulan yang akan di laporkan sudah bersih dari penjualan kredit.'
 };
 
 const REPORT_FILE_LIMITS = {
@@ -1340,6 +1341,8 @@ function apiGetReportMeta(token) {
       openTasks: openTasks,
       bankReportedRanges: user.Role === 'admin_kendari'
         ? bankReportedRanges_(taskRows, reportIndex.reports) : [],
+      auditBankJagoReportedDates: isAuditReviewer_(user.Role)
+        ? auditBankJagoReportedDates_(reportIndex.reports) : [],
       revisionAlerts: revisionAlertsForUser_(user, taskRows, now, attendanceMap),
       revisionRecipients: isAuditReviewer_(user.Role) ? getActiveUsers_().filter(function(candidate) {
         return ['admin_kendari', 'admin_raha', 'auditor', 'manager', 'supervisor'].indexOf(normalizeRole_(candidate.Role)) !== -1;
@@ -1389,6 +1392,16 @@ function bankReportedRanges_(tasks, reports) {
     seen.add(key);
     return true;
   });
+}
+
+function auditBankJagoReportedDates_(reports) {
+  return Array.from(new Set((reports || []).filter(function(report) {
+    return report.TaskType === 'audit_bank_jago';
+  }).map(function(report) {
+    const fields = parseJsonSafe_(report.PayloadJson, {});
+    const recordedAt = parseDate_(report.ReportDate || report.CreatedAt);
+    return String(fields.reportDate || (recordedAt ? dateKey_(recordedAt) : '')).trim();
+  }).filter(function(day) { return /^\d{4}-\d{2}-\d{2}$/.test(day); }))).sort();
 }
 
 function indexAuditSourceReports_(reports) {
@@ -3288,7 +3301,8 @@ function validateReportPayload_(user, type, fields, files) {
           !isReportTaskAssignedToUser_(user, enrichTask_(related))) {
         throw new Error('Nomor tugas terkait tidak ditemukan, sudah selesai, atau bukan tugas Anda.');
       }
-      fields.reportDate = dateKey_(parseDate_(related.StartedAt || related.CreatedAt));
+      if (type !== 'audit_bank_jago' || !fields.reportDate)
+        fields.reportDate = dateKey_(parseDate_(related.StartedAt || related.CreatedAt));
     } else if (!fields.reportDate) {
       throw new Error('Pilih nomor tugas terkait.');
     }
@@ -3600,7 +3614,13 @@ function validateReportPayload_(user, type, fields, files) {
       })) throw new Error('Pemeriksaan ' + titleCaseLocation_(location) + ' untuk periode ini sudah selesai.');
     }
     if (type === 'audit_bank_jago') {
-      requireText_(fields.reportDate, 'Tanggal laporan audit Bank Jago wajib diisi.');
+      const day = String(fields.reportDate || '').trim();
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(day) ? parseDate_(day + 'T00:00:00Z') : null;
+      if (!date || date.toISOString().slice(0, 10) !== day)
+        throw new Error('Pilih tanggal laporan audit Bank Jago dari kalender.');
+      if (auditBankJagoReportedDates_(readObjects_('reports')).includes(day))
+        throw new Error('Tanggal audit Bank Jago ' + day + ' sudah pernah dilaporkan. Pilih tanggal lain.');
+      fields.reportDate = day;
       openReportTask_(user, fields.relatedTaskId, type);
     }
     if (['aman', 'kendala'].indexOf(String(fields.auditStatus || '')) === -1)
@@ -3617,8 +3637,8 @@ function validateReportPayload_(user, type, fields, files) {
     requireText_(fields.relatedTaskId, 'Pilih nomor tugas Stor Laporan Investor.');
     const task = openReportTask_(user, fields.relatedTaskId, type);
     const submissions = fields.investorSubmissions;
-    if (!Array.isArray(submissions) || !submissions.length || submissions.length > 4) {
-      throw new Error('Pilih 1 sampai 4 tugas investor yang akan disetor.');
+    if (!Array.isArray(submissions) || !submissions.length || submissions.length > 5) {
+      throw new Error('Pilih 1 sampai 5 tugas investor yang akan disetor.');
     }
     const existing = parseJsonSafe_(task.PayloadJson, {}).investorChecks || {};
     const selected = new Set();
@@ -5803,7 +5823,7 @@ function validateReportFileLimits_(type, files) {
         ? [10, 10]
       : type === 'audit_pekanan' && /^auditProof_(bri_kendari|bri_raha|mandiri|bank_sultra|aladin_syariah)$/.test(field)
         ? [10, 10]
-        : type === 'laporan_investor' && /^investorProof_(analisa_laba_jual|pegangan_karyawan|validasi_sales|laporan_bank_jago)$/.test(field)
+        : type === 'laporan_investor' && /^investorProof_(analisa_laba_jual|pegangan_karyawan|validasi_sales|laporan_bank_jago|penjualan_kredit_bersih)$/.test(field)
           ? [10, 10] : limits[field];
     if (!limit) {
       throw new Error('Lampiran ' + field + ' tidak dikenal untuk laporan ini.');

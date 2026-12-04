@@ -10,7 +10,7 @@ const engineSource = source.slice(0, source.indexOf('\nconst PROJECT_URL'));
 const createKpiEngine = new Function('crypto', engineSource + '\nreturn createKpiEngine;')(crypto);
 const auditor = { Id: 'AUD', Username: 'auditor', Name: 'Auditor', Role: 'auditor', Location: 'all', Active: true };
 const proof = { name: 'proof.jpg', mimeType: 'image/jpeg', size: 3, data: Buffer.from([1, 2, 3]).toString('base64') };
-const ids = ['analisa_laba_jual', 'pegangan_karyawan', 'validasi_sales', 'laporan_bank_jago'];
+const ids = ['analisa_laba_jual', 'pegangan_karyawan', 'validasi_sales', 'laporan_bank_jago', 'penjualan_kredit_bersih'];
 
 function task(id, type, payload = {}) {
   return { Id: id, TaskType: type, Title: type === 'laporan_investor'
@@ -37,7 +37,7 @@ function submit(engine, checks, files = {}) {
     fields: { relatedTaskId: 'INV-1', investorSubmissions: checks.map(checkId => ({ checkId, auditStatus: 'aman', description: '' })) }, files }]);
 }
 
-test('investor checks can be submitted in batches and finish only after all four', () => {
+test('investor checks can be submitted in batches and finish only after all five', () => {
   const { engine, ctx } = fixture([task('INV-1', 'laporan_investor')]);
   const first = submit(engine, [ids[0]], { investorProof_analisa_laba_jual: [proof] });
   assert.equal(first.ok, true, first.message);
@@ -54,12 +54,17 @@ test('investor checks can be submitted in batches and finish only after all four
   assert.equal(dashboard.ok, true, dashboard.message);
   const investorTask = dashboard.cardTasks.find(item => item.id === 'INV-1');
   assert.equal(investorTask.title, 'Stor Laporan Investor');
-  assert.match(investorTask.detailText, /Tugas investor disetor: 3\/4/);
+  assert.match(investorTask.detailText, /Tugas investor disetor: 3\/5/);
 
-  const last = submit(engine, [ids[3]]);
+  const fourth = submit(engine, [ids[3]]);
+  assert.equal(fourth.ok, true, fourth.message);
+  assert.equal(fourth.tasks[0].completed, false);
+  assert.equal(fourth.tasks[0].checksSubmitted, 4);
+  const last = submit(engine, [ids[4]], { investorProof_penjualan_kredit_bersih: [proof] });
   assert.equal(last.ok, true, last.message);
   assert.equal(last.tasks[0].completed, true);
-  assert.equal(last.tasks[0].checksSubmitted, 4);
+  assert.equal(last.tasks[0].checksSubmitted, 5);
+  assert.equal(JSON.parse(ctx.tables.tasks[0].record.AttachmentUrlsJson).investorProof_penjualan_kredit_bersih.length, 1);
   assert.equal(ctx.tables.tasks[0].record.Status, 'selesai');
   assert.equal(submit(engine, [ids[0]]).ok, false);
 });

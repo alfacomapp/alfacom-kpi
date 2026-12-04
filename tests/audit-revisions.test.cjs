@@ -132,6 +132,33 @@ test('standalone Kendala rejects an invalid recipient before saving report or pr
   assert.equal(fx.ctx.uploads.length, 0);
 });
 
+test('Manager Bank Jago audit blocks a previously reported date and stores a new selected date', () => {
+  const manager = { Id: 'MGR', Username: 'manager', Name: 'Manager', Role: 'manager', Location: 'all', Active: true };
+  const fx = fixture([task('JAGO', 'audit_bank_jago', manager)]);
+  fx.ctx.tables.users.push({ id: manager.Id, record: manager, revision: 1, seq: 99 });
+  fx.ctx.userRecord = manager;
+  fx.ctx.tables.reports.push({ id: 'OLD', revision: 1, seq: 100, record: {
+    Id: 'OLD', TaskType: 'audit_bank_jago', ReportDate: '2026-11-25T00:00:00.000Z',
+    PayloadJson: JSON.stringify({ reportDate: '2026-11-25' })
+  } });
+  const meta = fx.engine.execute('apiGetReportMeta', ['test-jwt']);
+  assert.equal(meta.ok, true, meta.message);
+  assert.ok(meta.auditBankJagoReportedDates.includes('2026-11-25'));
+  const blocked = fx.submit('audit_bank_jago', { relatedTaskId: 'JAGO', reportDate: '2026-11-25',
+    auditStatus: 'aman' }, { auditProof: [proof] });
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.message, /sudah pernah dilaporkan/);
+  assert.equal(fx.ctx.tables.reports.length, 1);
+  const invalid = fx.submit('audit_bank_jago', { relatedTaskId: 'JAGO', reportDate: '2026-11-31',
+    auditStatus: 'aman' }, { auditProof: [proof] });
+  assert.equal(invalid.ok, false);
+  assert.equal(fx.ctx.tables.reports.length, 1);
+  const saved = fx.submit('audit_bank_jago', { relatedTaskId: 'JAGO', reportDate: '2026-11-26',
+    auditStatus: 'aman' }, { auditProof: [proof] });
+  assert.equal(saved.ok, true, saved.message);
+  assert.equal(JSON.parse(fx.ctx.tables.reports.at(-1).record.PayloadJson).reportDate, '2026-11-26');
+});
+
 test('revision and answer shortcuts follow assigned active tasks in Dashboard and Reports', () => {
   const fx = fixture(['ONE', 'TWO'].flatMap((id, index) => [
     task('SOURCE-' + id, 'pendapatan_harian', people[1], {
