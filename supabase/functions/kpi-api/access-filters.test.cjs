@@ -7,6 +7,9 @@ const crypto = require('node:crypto');
 const source = fs.readFileSync(path.join(__dirname, 'index.ts'), 'utf8');
 const engineSource = source.slice(0, source.indexOf('\nconst PROJECT_URL'));
 const createKpiEngine = new Function('crypto', engineSource + '\nreturn createKpiEngine;')(crypto);
+const countTaskMetricSource = source.slice(source.indexOf('function countTaskMetric_('),
+  source.indexOf('function addSalesMonthlyFileCumulative_('));
+const countTaskMetric = new Function(countTaskMetricSource + '\nreturn countTaskMetric_;')();
 const managerSortSource = source.slice(source.indexOf('function sortReportTasksByDeadline_('), source.indexOf('function canUserSeeTask_('));
 const sortManagerDashboardTasks = new Function(managerSortSource + '\nreturn sortManagerDashboardTasks_;')();
 
@@ -300,6 +303,52 @@ test('dashboard splits pending and completed late tasks', () => {
   assert.equal(done.ok, true);
   assert.deepEqual(open.tasks.map(item => item.id), ['late-open']);
   assert.deepEqual(done.tasks.map(item => item.id), ['late-done']);
+});
+
+test('performance counts only on-time and late outcomes, including completed late tasks', () => {
+  const metric = countTaskMetric([
+    { kpiStatus: 'tepat_waktu', displayKpiStatus: 'tepat_waktu', status: 'selesai' },
+    { kpiStatus: 'tepat_waktu', displayKpiStatus: 'tepat_waktu', status: 'selesai' },
+    { kpiStatus: 'meleset', displayKpiStatus: 'meleset', status: 'berjalan' },
+    { kpiStatus: 'meleset', displayKpiStatus: 'meleset', status: 'selesai' },
+    { kpiStatus: 'meleset', displayKpiStatus: 'pause', status: 'berjalan' },
+    { kpiStatus: 'berjalan', displayKpiStatus: 'berjalan', status: 'berjalan' },
+    { kpiStatus: 'tepat_waktu', displayKpiStatus: 'tepat_waktu', excludedFromKpi: true }
+  ]);
+  assert.deepEqual(metric, { total: 6, tepatWaktu: 2, meleset: 2, performance: 50 });
+  assert.equal(countTaskMetric([
+    { kpiStatus: 'berjalan', displayKpiStatus: 'berjalan' },
+    { kpiStatus: 'meleset', displayKpiStatus: 'pause' }
+  ]).performance, 0);
+});
+
+test('every KPI card uses outcome-only performance for required and note tasks', () => {
+  const admin = user('metric-admin', 'Admin Kendari', 'admin_kendari', 'kendari');
+  const now = new Date().toISOString();
+  const witaToday = new Date(Date.now() + 8 * 60 * 60 * 1000);
+  const done = (id, type, result) => ({ ...task(id, admin, 'selesai'), TaskType: type,
+    KpiStatus: result, StartedAt: now, CreatedAt: now, CompletedAt: now });
+  const running = (id, type) => ({ ...task(id, admin, 'berjalan'), TaskType: type,
+    KpiStatus: 'berjalan', TimeLimitHours: 365 * 24, StartedAt: now, CreatedAt: now });
+  const { engine } = engineFor(admin, [admin], [], [
+    done('main-good-1', 'pendapatan_harian', 'tepat_waktu'),
+    done('main-good-2', 'pendapatan_harian', 'tepat_waktu'),
+    done('main-late', 'pendapatan_harian', 'meleset'),
+    running('main-running', 'pendapatan_harian'),
+    done('note-good', 'note_tugas', 'tepat_waktu'),
+    done('note-late', 'note_tugas', 'meleset'),
+    running('note-running', 'note_tugas')
+  ]);
+  const dashboard = engine.execute('apiGetDashboard', ['test-jwt', {
+    cardKey: 'kendari', month: witaToday.getUTCMonth() + 1, year: witaToday.getUTCFullYear()
+  }]);
+  assert.equal(dashboard.ok, true, dashboard.message);
+  const card = dashboard.cards.find(item => item.key === 'kendari');
+  assert.deepEqual({ total: card.total, tepat: card.tepatWaktu, meleset: card.meleset,
+    performance: card.performance }, { total: 4, tepat: 2, meleset: 1, performance: 67 });
+  assert.deepEqual({ total: card.noteMetrics.total, tepat: card.noteMetrics.tepatWaktu,
+    meleset: card.noteMetrics.meleset, performance: card.noteMetrics.performance },
+    { total: 3, tepat: 1, meleset: 1, performance: 50 });
 });
 
 test('weekly Kendari bank task completes only after all five banks are reported', () => {

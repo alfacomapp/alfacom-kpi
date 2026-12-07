@@ -2819,12 +2819,14 @@ function countTaskMetric_(tasks) {
   });
   const total = includedTasks.length;
   const tepatWaktu = includedTasks.filter(function(task) {
-    return task.kpiStatus === 'tepat_waktu';
+    return (task.displayKpiStatus || task.kpiStatus) === 'tepat_waktu';
   }).length;
   const meleset = includedTasks.filter(function(task) {
-    return task.kpiStatus === 'meleset';
+    const status = task.displayKpiStatus || task.kpiStatus;
+    return status === 'meleset' || status === 'meleset_done';
   }).length;
-  const performance = total ? Math.round((tepatWaktu / total) * 100) : 0;
+  const counted = tepatWaktu + meleset;
+  const performance = counted ? Math.round((tepatWaktu / counted) * 100) : 0;
 
   return {
     total: total,
