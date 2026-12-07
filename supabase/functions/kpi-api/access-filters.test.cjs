@@ -286,7 +286,7 @@ test('report tasks are ordered by shortest remaining time with no-deadline tasks
   const meta = engine.execute('apiGetReportMeta', ['test-jwt']);
   assert.equal(meta.ok, true);
   assert.deepEqual(meta.openTasks.map(item => item.id),
-    ['due-2', 'due-8', 'due-24', 'without-deadline']);
+    ['due-8', 'due-2', 'due-24', 'without-deadline']);
 });
 
 test('dashboard splits pending and completed late tasks', () => {

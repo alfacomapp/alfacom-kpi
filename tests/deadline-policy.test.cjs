@@ -46,9 +46,22 @@ test('calendar countdown matches the Monday deadline while working time excludes
   const { engine } = fixture();
   const item = task('tugas_notes', iso('2026-10-17', '11:25:00'), 0, iso('2026-10-19', '11:25:00'));
   const timer = engine.timerForTest(item, iso('2026-10-17', '11:25:00'));
-  assert.equal(timer.deadlineAt, '2026-10-19T03:25:00.000Z');
-  assert.equal(timer.calendarRemainingMs, 2 * 24 * 60 * 60 * 1000);
-  assert.equal(timer.remainingMs, 24 * 60 * 60 * 1000 + 1);
+  assert.equal(timer.deadlineAt, '2026-10-19T15:59:59.999Z');
+  assert.equal(timer.calendarRemainingMs, Date.parse(timer.deadlineAt) - Date.parse(iso('2026-10-17', '11:25:00')));
+  assert.equal(timer.remainingMs, timer.calendarRemainingMs - 24 * 60 * 60 * 1000 + 1);
+});
+
+test('an assignment at 17:00 expires at the end of its due day for every task length', () => {
+  const { engine } = fixture();
+  const start = iso('2026-06-08', '17:00:00');
+  const daily = task('tugas_notes', start, 24);
+  const short = task('tugas_notes', start, 2);
+  const fixed = task('tugas_notes', start, 0, iso('2026-06-09', '17:00:00'));
+  assert.equal(engine.timerForTest(daily, start).deadlineAt, '2026-06-09T15:59:59.999Z');
+  assert.equal(engine.timerForTest(short, start).deadlineAt, '2026-06-08T15:59:59.999Z');
+  assert.equal(engine.timerForTest(fixed, start).deadlineAt, '2026-06-09T15:59:59.999Z');
+  assert.equal(engine.statusForTest(daily, iso('2026-06-09', '23:59:59')), 'tepat_waktu');
+  assert.equal(engine.statusForTest(daily, iso('2026-06-10')), 'meleset');
 });
 
 test('seven-day weekly audit beginning Monday the first finishes Monday the eighth', () => {

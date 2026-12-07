@@ -11,6 +11,10 @@
   function isPdf(file) {
     return file.type === 'application/pdf' || ((!file.type || file.type === 'application/octet-stream') && /\.pdf$/i.test(file.name));
   }
+  function isKendalaAudio(entry) {
+    return /^kendalaProof(?:Row_\d+)?$/.test(entry.field) &&
+      /^(audio\/webm|audio\/mp4|audio\/ogg|audio\/mpeg|audio\/wav)$/.test(entry.file.type);
+  }
   async function validate(entries, options = {}) {
     const maxFiles = Number(options.maxFiles || MAX_FILES);
     if (entries.length > maxFiles) throw new Error('Lampiran maksimal ' + maxFiles + ' file per laporan.');
@@ -20,7 +24,7 @@
       if (entry.field === 'bankStatement' || isPdf(file)) {
         const header = new TextDecoder().decode(await file.slice(0, 5).arrayBuffer());
         if (!isPdf(file) || header !== '%PDF-') throw new Error(file.name + ' harus berupa PDF yang valid.');
-      } else if (!/^image\//.test(file.type)) {
+      } else if (!/^image\//.test(file.type) && !isKendalaAudio(entry)) {
         throw new Error(file.name + ' harus berupa gambar atau PDF.');
       }
     }
@@ -175,7 +179,7 @@
       }
       if (progress) progress('Mengompresi file ' + (i + 1) + '/' + entries.length + ': ' + entry.file.name);
       const target = Math.max(64 * 1024, Math.floor(entry.file.size * ratio));
-      const file = entry.file.size <= target ? entry.file : isPdf(entry.file) ? await compressPdf(entry.file, target) : await compressImage(entry.file, target);
+      const file = entry.file.size <= target || isKendalaAudio(entry) ? entry.file : isPdf(entry.file) ? await compressPdf(entry.file, target) : await compressImage(entry.file, target);
       prepared.push({ field: entry.field, file });
       remainingBytes += file.size - entry.file.size;
     }

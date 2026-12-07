@@ -402,6 +402,8 @@ function doPost(e) {
       'apiReactNote',
       'apiUpdateTaskStatus',
       'apiExtendTaskDeadline',
+      'apiGetForgetCorrectionQuota',
+      'apiApplyForgetCorrection',
       'apiGetTaskManager',
       'apiSaveTaskAssignments',
       'apiAssignExistingTask',
@@ -660,6 +662,8 @@ function apiGetDashboard(token, filters) {
     const reportIndex = indexAuditSourceReports_(readObjects_('reports'));
     const dashboardTasks = periodTasks.map(function(task) {
       const enriched = cashBankTaskForViewer_(enrichTask_(task, now, attendanceMap), user);
+      enriched.canUseForgetCorrection = canUserCorrectForgottenTask_(user,
+        notificationRecipientForTask_(task, activeUsers));
       const revisionAnswer = sourceRevisionAnswerForAudit_(task, taskRowsById);
       if (revisionAnswer) enriched.payload.revisionAnswerAt = revisionAnswer.submittedAt;
       if (enriched.taskType === 'audit_pekanan')
@@ -749,7 +753,7 @@ function apiGetDashboard(token, filters) {
       cardTasks: selectedCardTasks.slice().sort(dashboardTaskSort).slice(0, 800),
       tasks: detailTasks.slice(0, 400),
       canEditTaskStatus: user.Role === 'owner' || user.Role === 'auditor' || user.Role === 'manager',
-      canEditTaskTimer: user.Role === 'manager'
+      canEditTaskTimer: user.Role === 'manager' || user.Role === 'owner'
     });
   } catch (error) {
     return fail_(error);
@@ -788,6 +792,8 @@ function apiFindTaskByNumber(token, referenceNumber, view) {
     if (!canUserSeeTask_(user, enriched) ||
         (view === 'laporan' && !isReportTaskAssignedToUser_(user, enriched)))
       throw new Error('Nomor tugas tidak ditemukan.');
+    enriched.canUseForgetCorrection = canUserCorrectForgottenTask_(user,
+      notificationRecipientForTask_(task));
     const period = taskDashboardPeriod_(enriched);
     const cards = getVisibleCards_(user, getActiveUsers_());
     const card = cards.find(function(item) { return tasksForCard_([enriched], item).length; });
@@ -1316,9 +1322,12 @@ function apiGetReportMeta(token) {
     const reportIndex = indexAuditSourceReports_(readObjects_('reports'));
     const taskRows = readObjects_('tasks');
     reportIndex.tasksById = Object.fromEntries(taskRows.map(function(task) { return [task.Id, task]; }));
+    const activeUsers = getActiveUsers_();
     const openTasks = taskRows
       .map(function(task) {
         const enriched = enrichTask_(task, now, attendanceMap);
+        enriched.canUseForgetCorrection = canUserCorrectForgottenTask_(user,
+          notificationRecipientForTask_(task, activeUsers));
         const revisionAnswer = sourceRevisionAnswerForAudit_(task, reportIndex.tasksById);
         if (revisionAnswer) enriched.payload.revisionAnswerAt = revisionAnswer.submittedAt;
         if (enriched.taskType === 'audit_pekanan')
@@ -1597,6 +1606,7 @@ function apiSubmitReport(token, request) {
     ensureReportPermission_(user, type);
     validateReportPayload_(user, type, fields, files);
     validateReportFileLimits_(type, files);
+    validateKendalaProof_(type, fields, files);
 
     const savedFiles = saveUploadedFileGroups_(files, type);
     const reportId = makeId_('RPT');
@@ -1647,9 +1657,9 @@ function apiSubmitReport(token, request) {
   }
 }
 
-function notificationRecipientForTask_(task) {
+function notificationRecipientForTask_(task, activeUsers) {
   if (!task) return null;
-  const users = getActiveUsers_();
+  const users = activeUsers || getActiveUsers_();
   const payload = parseJsonSafe_(task.PayloadJson, {});
   if (payload.assigneeUserId)
     return users.find(function(user) { return user.Id === payload.assigneeUserId; }) || null;
@@ -1869,7 +1879,8 @@ function apiUpdateTaskStatus(token, taskId, kpiStatus, note, files) {
 function apiExtendTaskDeadline(token, taskId, seconds, reason, files) {
   try {
     const user = requireUser_(token);
-    if (user.Role !== 'manager') throw new Error('Hanya manager yang dapat menambah waktu tugas.');
+    if (user.Role !== 'manager' && user.Role !== 'owner')
+      throw new Error('Hanya manager dan owner yang dapat menambah waktu tugas.');
     const addedSeconds = Number(seconds);
     if (!Number.isSafeInteger(addedSeconds) || addedSeconds < 1 || addedSeconds > 365 * 86400)
       throw new Error('Tambahan waktu harus 1 detik sampai 365 hari.');
@@ -1896,6 +1907,91 @@ function apiExtendTaskDeadline(token, taskId, seconds, reason, files) {
     });
     touchDataVersion_();
     return ok_({ message: 'Tenggat waktu ditambah.' });
+  } catch (error) { return fail_(error); }
+}
+
+const FORGET_CORRECTION_LIMIT = 7;
+const FORGET_CORRECTION_MS = 24 * 60 * 60 * 1000;
+
+function canUserCorrectForgottenTask_(user, assignee) {
+  return Boolean(user && assignee &&
+    (user.Role === 'manager' || user.Role === 'owner' || user.Id === assignee.Id));
+}
+
+function forgetCorrectionTarget_(taskId, now) {
+  const task = readObjects_('tasks').find(function(row) { return row.Id === String(taskId || ''); });
+  if (!task || String(task.Status || 'berjalan') !== 'berjalan')
+    throw new Error('Tugas berjalan tidak ditemukan.');
+  const hours = Number(task.TimeLimitHours);
+  if (!Number.isFinite(hours) || hours <= 0 || hours > 24)
+    throw new Error('Koreksi lupa hanya untuk tugas dengan tempo paling lama 1 hari.');
+  const timer = buildTaskTimer_(task, now, getAttendanceMap_());
+  if (timer.noDeadline || timer.isPaused || timer.remainingMs >= 0)
+    throw new Error('Koreksi lupa hanya untuk tugas yang sedang meleset.');
+  const assignee = notificationRecipientForTask_(task);
+  if (!assignee) throw new Error('Penanggung jawab tugas tidak ditemukan.');
+  return { task: task, assignee: assignee, timer: timer };
+}
+
+function forgetCorrectionQuota_(assignee, now) {
+  const month = dateKey_(now).slice(0, 7);
+  const entries = parseJsonSafe_(assignee.ForgetCorrectionHistoryJson, []);
+  const used = (Array.isArray(entries) ? entries : []).filter(function(entry) {
+    return entry && entry.month === month;
+  }).length;
+  return { month: month, used: used, remaining: Math.max(0, FORGET_CORRECTION_LIMIT - used),
+    limit: FORGET_CORRECTION_LIMIT };
+}
+
+function apiGetForgetCorrectionQuota(token, taskId) {
+  try {
+    const actor = requireUser_(token);
+    const now = new Date();
+    const target = forgetCorrectionTarget_(taskId, now);
+    if (!canUserCorrectForgottenTask_(actor, target.assignee))
+      throw new Error('Koreksi lupa hanya untuk penanggung jawab tugas, manager, atau owner.');
+    return ok_(Object.assign({ taskId: target.task.Id, assigneeName: target.assignee.Name },
+      forgetCorrectionQuota_(target.assignee, now)));
+  } catch (error) { return fail_(error); }
+}
+
+function apiApplyForgetCorrection(token, taskId, reason) {
+  try {
+    const actor = requireUser_(token);
+    const explanation = String(reason || '').trim();
+    if (!explanation || explanation.length > 500)
+      throw new Error('Isi keterangan lupa maksimal 500 karakter.');
+    const now = new Date();
+    const target = forgetCorrectionTarget_(taskId, now);
+    if (!canUserCorrectForgottenTask_(actor, target.assignee))
+      throw new Error('Koreksi lupa hanya untuk penanggung jawab tugas, manager, atau owner.');
+    const quota = forgetCorrectionQuota_(target.assignee, now);
+    if (!quota.remaining) throw new Error('Kesempatan koreksi lupa bulan ini sudah habis (7/7).');
+    const correctionNumber = quota.used + 1;
+    updateObjectById_('users', target.assignee.Id, function(row) {
+      const prior = parseJsonSafe_(row.ForgetCorrectionHistoryJson, []);
+      const history = Array.isArray(prior) ? prior : [];
+      history.push({ at: now.toISOString(), month: quota.month, taskId: target.task.Id,
+        by: actor.Name, reason: explanation });
+      row.ForgetCorrectionHistoryJson = JSON.stringify(history.slice(-500));
+      row.UpdatedAt = now;
+      return row;
+    });
+    updateObjectById_('tasks', target.task.Id, function(row) {
+      const payload = parseJsonSafe_(row.PayloadJson, {});
+      const history = Array.isArray(payload.manualTimeExtensions) ? payload.manualTimeExtensions : [];
+      history.push({ kind: 'forget_correction', at: now.toISOString(), by: actor.Name,
+        addedMs: FORGET_CORRECTION_MS, previousDeadlineAt: target.timer.deadlineAt,
+        reason: explanation, correctionNumber: correctionNumber, correctionMonth: quota.month,
+        assigneeUserId: target.assignee.Id });
+      payload.manualTimeExtensions = history;
+      row.PayloadJson = JSON.stringify(payload);
+      row.UpdatedAt = now;
+      return row;
+    });
+    touchDataVersion_();
+    return ok_({ message: 'Koreksi lupa ke-' + correctionNumber + '/7 tersimpan. Tenggat bertambah 1 hari.',
+      used: correctionNumber, remaining: quota.remaining - 1, month: quota.month });
   } catch (error) { return fail_(error); }
 }
 
@@ -2969,6 +3065,9 @@ function enrichTask_(task, now, attendanceMap) {
   const payload = parseJsonSafe_(task.PayloadJson, {});
   const displayPayload = Object.assign({}, payload);
   delete displayPayload.submissionHistory;
+  const forgetCorrections = (Array.isArray(payload.manualTimeExtensions) ? payload.manualTimeExtensions : [])
+    .filter(function(entry) { return entry && entry.kind === 'forget_correction'; });
+  const latestForgetCorrection = forgetCorrections[forgetCorrections.length - 1];
   const excludedFromKpi = !activeRevision_(payload) && Boolean(payload.excludeFromKpi || (REPORT_TYPES[type] && REPORT_TYPES[type].excludeFromKpi));
   const timer = buildTaskTimer_(task, now, attendanceMap);
   if (!excludedFromKpi && status === 'berjalan') {
@@ -3011,6 +3110,11 @@ function enrichTask_(task, now, attendanceMap) {
     completedBy: String(task.CompletedBy || ''),
     notes: String(task.Notes || ''),
     statusChangeReason: String(payload.statusChangeReason || ''),
+    forgetCorrection: latestForgetCorrection ? {
+      number: Number(latestForgetCorrection.correctionNumber || 0),
+      month: String(latestForgetCorrection.correctionMonth || ''),
+      countOnTask: forgetCorrections.length
+    } : null,
     statusChangeProof: (function() {
       const entries = Array.isArray(payload.statusChangeHistory) ? payload.statusChangeHistory : [];
       const latest = entries[entries.length - 1];
@@ -4495,6 +4599,8 @@ function recordBankAuditReports_(taskId, user, report, fields, savedFiles) {
         auditStatus: entry.auditStatus, description: entry.description || ''
       };
       attachments['auditProof_' + bankName] = savedFiles['auditProof_' + bankName] || [];
+      if ((savedFiles['kendalaProof_' + bankName] || []).length)
+        attachments['kendalaProof_' + bankName] = savedFiles['kendalaProof_' + bankName];
     });
     const completedCount = requiredBanks.filter(function(key) { return Boolean(auditBankReports[key]); }).length;
     const completed = completedCount === requiredBanks.length;
@@ -4612,6 +4718,7 @@ function applyAuditKendalaToSource_(auditTaskId, auditReport, bankNames, reason,
   const now = parseDate_(auditReport.CreatedAt);
   const affectedBanks = (bankNames || []).filter(function(key) { return Boolean(BANK_ACCOUNT_BANKS[key]); });
   const explanation = String(reason || '').trim().slice(0, 2000);
+  const auditFiles = parseJsonSafe_(auditReport.AttachmentUrlsJson, {});
   let outcome;
   updateObjectById_('tasks', source.Id, function(row) {
     const payload = parseJsonSafe_(row.PayloadJson, {});
@@ -4647,6 +4754,14 @@ function applyAuditKendalaToSource_(auditTaskId, auditReport, bankNames, reason,
       outcome = { sourceTaskId: row.Id, revisionCount: count, limitReached: false };
     }
     row.PayloadJson = JSON.stringify(payload);
+    const kendalaFiles = {};
+    if (Array.isArray(auditFiles.kendalaProof)) kendalaFiles.kendalaProof = auditFiles.kendalaProof;
+    affectedBanks.forEach(function(bank) {
+      const field = 'kendalaProof_' + bank;
+      if (Array.isArray(auditFiles[field])) kendalaFiles[field] = auditFiles[field];
+    });
+    row.AttachmentUrlsJson = JSON.stringify(mergedAttachmentGroups_(
+      parseJsonSafe_(row.AttachmentUrlsJson, {}), kendalaFiles));
     row.UpdatedAt = now;
     return row;
   });
@@ -4661,6 +4776,7 @@ function queueStandaloneAuditRevision_(rootAuditTaskId, auditor, report, fields,
   if (count < 1 || count > 3) throw new Error('Batas revisi audit tercapai.');
   const recipient = auditRevisionRecipient_(fields.revisionRecipientId);
   const reason = String(fields.description || '').trim().slice(0, 2000);
+  const kendalaFiles = parseJsonSafe_(report.AttachmentUrlsJson, {}).kendalaProof || [];
   const label = sourceAuditLabel || REPORT_TYPES[root.TaskType].label;
   const startedAt = parseDate_(report.CreatedAt);
   const title = 'Revisi ' + label + ' (' + count + '/3)';
@@ -4683,6 +4799,8 @@ function queueStandaloneAuditRevision_(rootAuditTaskId, auditor, report, fields,
       row.AssigneeLocation = getUserLocation_(recipient);
       row.AssigneeName = recipient.Name;
       row.RelatedReportId = report.Id;
+      row.AttachmentUrlsJson = JSON.stringify(mergedAttachmentGroups_(
+        parseJsonSafe_(row.AttachmentUrlsJson, {}), { kendalaProof: kendalaFiles }));
       row.StartedAt = startedAt;
       row.Status = 'berjalan';
       row.KpiStatus = 'berjalan';
@@ -4700,7 +4818,7 @@ function queueStandaloneAuditRevision_(rootAuditTaskId, auditor, report, fields,
       assigneeRole: normalizeRole_(recipient.Role), assigneeLocation: getUserLocation_(recipient),
       assigneeName: recipient.Name, relatedReportId: report.Id,
       timeLimitHours: 24, startedAt: startedAt, createdBy: auditor,
-      payload: revisionPayload, attachments: {}
+      payload: revisionPayload, attachments: { kendalaProof: kendalaFiles }
     });
   }
   updateObjectById_('tasks', root.Id, function(row) {
@@ -4738,6 +4856,9 @@ function finishStandaloneAuditRevisionLimit_(review, report) {
     payload.auditRevisionFinal = { status: 'meleset', auditReportId: report.Id,
       auditedAt: toIso_(report.CreatedAt) };
     row.PayloadJson = JSON.stringify(payload);
+    const kendalaFiles = parseJsonSafe_(report.AttachmentUrlsJson, {}).kendalaProof || [];
+    row.AttachmentUrlsJson = JSON.stringify(mergedAttachmentGroups_(
+      parseJsonSafe_(row.AttachmentUrlsJson, {}), { kendalaProof: kendalaFiles }));
     row.KpiStatus = 'meleset';
     row.Notes = 'Tiga kali revisi masih berkendala; hasil akhir meleset.';
     row.UpdatedAt = parseDate_(report.CreatedAt);
@@ -4882,6 +5003,9 @@ function buildTaskTimeHistory_(task, now, attendanceMap, timer) {
       addedMs: Number(entry.addedMs || 0), previousDeadlineAt: entry.previousDeadlineAt || '',
       deadlineAt: entry.previousDeadlineAt ? new Date(Date.parse(entry.previousDeadlineAt) + Number(entry.addedMs || 0)).toISOString() : '',
       by: String(entry.by || ''), reason: String(entry.reason || ''),
+      correctionNumber: Number(entry.correctionNumber || 0),
+      correctionMonth: String(entry.correctionMonth || ''),
+      correctionKind: String(entry.kind || ''),
       attachments: Array.isArray(entry.attachments) ? entry.attachments : [] });
   });
   const assignments = Array.isArray(payload.assignmentHistory) ? payload.assignmentHistory : [];
@@ -4933,10 +5057,12 @@ function activeRevision_(payload) {
 function taskEffectiveDeadline_(task, startedAt, attendanceMap, pausePolicy) {
   const base = baseTaskEffectiveDeadline_(task, startedAt, attendanceMap, pausePolicy);
   if (!base) return null;
+  const dueDayEnd = new Date(base);
+  dueDayEnd.setHours(23, 59, 59, 999);
   const payload = parseJsonSafe_(task.PayloadJson, {});
   const extensions = Array.isArray(payload.manualTimeExtensions) ? payload.manualTimeExtensions : [];
   const added = extensions.reduce(function(sum, entry) { return sum + Math.max(0, Number(entry.addedMs || 0)); }, 0);
-  return new Date(base.getTime() + added);
+  return new Date(dueDayEnd.getTime() + added);
 }
 
 function baseTaskEffectiveDeadline_(task, startedAt, attendanceMap, pausePolicy) {
@@ -5824,7 +5950,9 @@ function validateReportFileLimits_(type, files) {
         ? [10, 10]
       : type === 'audit_alat_teknisi' && /^technicianItemPhoto_[1-9]\d*$/.test(field)
         ? [10, 10]
-      : type === 'audit_pekanan' && /^auditProof_(bri_kendari|bri_raha|mandiri|bank_sultra|aladin_syariah)$/.test(field)
+      : type === 'audit_pekanan' && /^(auditProof|kendalaProof)_(bri_kendari|bri_raha|mandiri|bank_sultra|aladin_syariah)$/.test(field)
+        ? [10, 10]
+      : (type.startsWith('audit_') || type === 'laporan_raport_fee_freelance') && field === 'kendalaProof'
         ? [10, 10]
         : type === 'laporan_investor' && /^investorProof_(analisa_laba_jual|pegangan_karyawan|validasi_sales|laporan_bank_jago|penjualan_kredit_bersih)$/.test(field)
           ? [10, 10] : limits[field];
@@ -5843,15 +5971,21 @@ function validateReportFileLimits_(type, files) {
     });
   }
   if (type === 'audit_pekanan' || type === 'laporan_investor') {
-    const allFiles = Object.keys(files || {}).flatMap(function(field) { return files[field] || []; });
-    allFiles.forEach(function(file) {
+    const entries = Object.keys(files || {}).flatMap(function(field) {
+      return (files[field] || []).map(function(file) { return { field: field, file: file }; });
+    });
+    entries.forEach(function(entry) {
+      const file = entry.file;
       const mime = String(file && file.mimeType || '').toLowerCase();
-      if (['image/jpeg', 'image/png', 'image/webp', 'application/pdf'].indexOf(mime) === -1)
-        throw new Error('Bukti audit harus berupa JPG, PNG, WebP, atau PDF. Format gambar lain akan dikonversi otomatis oleh form terbaru.');
+      const kendalaProof = entry.field.startsWith('kendalaProof_');
+      if (['image/jpeg', 'image/png', 'image/webp', 'application/pdf'].indexOf(mime) === -1 &&
+          !(kendalaProof && ['audio/webm', 'audio/mp4', 'audio/ogg', 'audio/mpeg', 'audio/wav'].includes(mime)))
+        throw new Error('Bukti audit harus berupa JPG, PNG, WebP, PDF, atau rekaman suara pada lampiran kendala.');
       if (mime === 'application/pdf' && !String(file.data || '').split(',').pop().startsWith('JVBERi0'))
         throw new Error('Bukti PDF audit tidak valid.');
     });
-    limitFileGroupSize_(allFiles, 10, 'Total seluruh bukti pemeriksaan maksimal 10 MB per kiriman.');
+    limitFileGroupSize_(entries.map(function(entry) { return entry.file; }), 10,
+      'Total seluruh bukti pemeriksaan maksimal 10 MB per kiriman.');
   }
   if (['stok_opname_raha', 'stok_opname_auditor', 'audit_alat_teknisi'].includes(type)) {
     const allFiles = Object.keys(files || {}).flatMap(function(field) { return files[field] || []; });
@@ -5862,6 +5996,36 @@ function validateReportFileLimits_(type, files) {
     });
     limitFileGroupSize_(allFiles, 10, 'Total seluruh foto maksimal 10 MB per laporan.');
   }
+}
+
+function validateKendalaProof_(type, fields, files) {
+  const direct = files && files.kendalaProof || [];
+  if (direct.length && (fields.auditStatus !== 'kendala' ||
+      !(type.startsWith('audit_') || type === 'laporan_raport_fee_freelance')))
+    throw new Error('Lampiran kendala hanya dapat dikirim saat status Kendala.');
+  const banks = Array.isArray(fields.auditBanks) ? fields.auditBanks : [];
+  Object.keys(files || {}).forEach(function(field) {
+    if (!field.startsWith('kendalaProof_')) return;
+    const bank = field.slice('kendalaProof_'.length);
+    if (type !== 'audit_pekanan' || !banks.some(function(entry) {
+      return entry.bankName === bank && entry.auditStatus === 'kendala';
+    })) throw new Error('Lampiran kendala bank harus sesuai dengan bank berstatus Kendala.');
+  });
+  Object.keys(files || {}).filter(function(field) { return field === 'kendalaProof' || field.startsWith('kendalaProof_'); })
+    .forEach(function(field) {
+      (files[field] || []).forEach(function(file) {
+        const mime = String(file && file.mimeType || '').toLowerCase();
+        if (!['image/jpeg', 'image/png', 'image/webp', 'application/pdf',
+          'audio/webm', 'audio/mp4', 'audio/ogg', 'audio/mpeg', 'audio/wav'].includes(mime))
+          throw new Error('Lampiran kendala harus berupa gambar, PDF, atau rekaman suara.');
+        if (mime === 'application/pdf' && !String(file.data || '').split(',').pop().startsWith('JVBERi0'))
+          throw new Error('PDF lampiran kendala tidak valid.');
+      });
+    });
+  if (direct.length || Object.keys(files || {}).some(function(field) {
+    return field.startsWith('kendalaProof_') && (files[field] || []).length;
+  })) limitFileGroupSize_(Object.keys(files || {}).flatMap(function(field) { return files[field] || []; }),
+    10, 'Total lampiran audit dan bukti kendala maksimal 10 MB per kiriman.');
 }
 
 function limitFileGroupSize_(files, maxMb, message) {
@@ -6277,6 +6441,7 @@ function fail_(error) {
     apiLogout, apiLogActivity, apiGetSession, apiGetDashboard, apiSaveKpiCardOrder, apiGetTaskTimeHistory, apiFindTaskByNumber,
     apiCreateNote, apiUpdateNote, apiDeleteNote, apiAddNoteComment, apiEditNoteComment, apiReactNote, apiMarkNoteMentionsSeen, apiUpdateTaskStatus,
     apiExtendTaskDeadline, apiGetTaskManager, apiSaveTaskAssignments, apiAssignExistingTask, apiAssignExistingTasks, apiCreateManagedUser,
+    apiGetForgetCorrectionQuota, apiApplyForgetCorrection,
     apiGetReportMeta, apiSubmitReport, apiAddTaskAttachments, apiUpdateProfile, apiUpdateTaskColumnPreferences
   };
   const tableNames = {

@@ -37,3 +37,13 @@ test('shared upload helper applies custom section byte and file limits', async (
   assert.equal(compressed.compressed, 1);
   await assert.rejects(upload.prepare([entry, entry], null, { maxFiles: 1 }), /maksimal 1 file/);
 });
+
+test('audio passes through only for Kendala evidence and still follows size limits', async () => {
+  const upload = helper();
+  const audio = new File([new Uint8Array(1024)], 'kendala.webm', { type: 'audio/webm' });
+  const entry = { field: 'kendalaProof', file: audio };
+  const result = await upload.prepare([entry]);
+  assert.equal(result.entries[0].file, audio);
+  await assert.rejects(upload.prepare([{ field: 'auditProof', file: audio }]), /gambar atau PDF/);
+  await assert.rejects(upload.prepare([entry], null, { maxBytes: 512 }), /maksimal/);
+});

@@ -178,6 +178,40 @@ test('bank audit rejects duplicate rows or a bank without proof before writing',
   assert.equal(ctx.uploads.length, 0);
 });
 
+test('supervisor Kendala audio follows the bank task to the criticized user', () => {
+  const supervisor = user('SUP', 'Supervisor', 'supervisor', 'all');
+  const admin = user('ADMIN', 'Admin Kendari', 'admin_kendari', 'kendari');
+  const source = { Id: 'BANK-TASK', TaskType: 'laporan_akun_bank', Title: 'Laporan akun bank',
+    AssigneeRole: 'admin_kendari', AssigneeLocation: 'kendari', AssigneeName: admin.Name,
+    Status: 'selesai', KpiStatus: 'tepat_waktu', RelatedReportId: 'BANK-REPORT',
+    StartedAt: stamp, CreatedAt: stamp, UpdatedAt: stamp,
+    PayloadJson: JSON.stringify({ bankReports: { mandiri: { reportId: 'BANK-REPORT' } } }),
+    AttachmentUrlsJson: '{}' };
+  const review = { ...weeklyAuditTask(supervisor), AssigneeRole: 'supervisor',
+    AssigneeName: supervisor.Name,
+    PayloadJson: JSON.stringify({ sourceTaskId: source.Id, sourceReportId: 'BANK-REPORT', requiredBankKeys: bankKeys }) };
+  const { engine, ctx } = fixture(supervisor, [supervisor, admin], [], [source, review]);
+  const audio = { name: 'kendala.webm', mimeType: 'audio/webm', size: 1,
+    data: 'data:audio/webm;base64,YQ==' };
+  const request = { type: 'audit_pekanan',
+    fields: { relatedTaskId: review.Id, auditBanks: [{ bankName: 'mandiri', auditStatus: 'kendala',
+      revisionFields: ['bankAccountProof'], description: 'Periksa ulang' }] },
+    files: { auditProof_mandiri: [proof], kendalaProof_mandiri: [audio] } };
+  const saved = engine.execute('apiSubmitReport', ['test-jwt', request]);
+  assert.equal(saved.ok, true, saved.message);
+  const reopened = ctx.tables.tasks.find(row => row.record.Id === source.Id).record;
+  assert.equal(reopened.Status, 'berjalan');
+  const evidence = JSON.parse(reopened.AttachmentUrlsJson).kendalaProof_mandiri[0];
+  assert.equal(evidence.mimeType, 'audio/webm');
+  const recipient = fixture(admin, [supervisor, admin], [], ctx.tables.tasks.map(row => row.record));
+  const card = recipient.engine.execute('apiGetReportMeta', ['test-jwt']).openTasks.find(task => task.id === source.Id);
+  assert.equal(card.attachments.kendalaProof_mandiri[0].id, evidence.id);
+  assert.equal(recipient.engine.authorizeFile(evidence.id).mimeType, 'audio/webm');
+  request.fields.auditBanks[0].auditStatus = 'aman';
+  assert.match(fixture(supervisor, [supervisor, admin], [], [source, review]).engine
+    .execute('apiSubmitReport', ['test-jwt', request]).message, /hanya dapat|berstatus Kendala/);
+});
+
 test('mention icon state is cleared per user and returns only for a new tag', () => {
   const author = user('AUTHOR', 'Penulis Note', 'auditor', 'all');
   const target = user('TARGET', 'Admin Kendari', 'admin_kendari', 'kendari');

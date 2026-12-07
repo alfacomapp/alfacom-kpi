@@ -93,6 +93,34 @@ test('dashboard timer row opens a safely rendered time history, including comple
   assert.match(markup, /Berjalan kembali|Waktu bertambah/);
 });
 
+test('all users see correction for their overdue task; manager and owner also see add time', () => {
+  const app = ui();
+  app.state.user = { Role: 'manager' };
+  const task = { id: 'LATE', status: 'berjalan', kpiStatus: 'meleset',
+    timeLimitHours: 24, timer: { remainingMs: -1000, calendarRemainingMs: -1000 },
+    forgetCorrection: { number: 2, month: '2026-12' }, canUseForgetCorrection: true };
+  const managerMarkup = app.renderTimerCell(task, true);
+  assert.ok(managerMarkup.indexOf('+ Tambah waktu') < managerMarkup.indexOf('>Koreksi lupa</button>'));
+  assert.match(app.renderTimerCell(task), /\+ Tambah waktu[\s\S]*>Koreksi lupa<\/button>/);
+  assert.match(managerMarkup, /Koreksi lupa ke-2\/7/);
+  app.state.user = { Role: 'owner' };
+  const ownerMarkup = app.renderTimerCell(task, true);
+  assert.ok(ownerMarkup.indexOf('+ Tambah waktu') < ownerMarkup.indexOf('>Koreksi lupa</button>'));
+  assert.match(app.renderTimerCell(task), /\+ Tambah waktu[\s\S]*>Koreksi lupa<\/button>/);
+  assert.doesNotMatch(app.renderTimerCell({ ...task, timeLimitHours: 25 }, true), />Koreksi lupa<\/button>/);
+  assert.doesNotMatch(app.renderTimerCell({ ...task, kpiStatus: 'berjalan' }, true), />Koreksi lupa<\/button>/);
+  for (const role of ['admin_kendari', 'supervisor', 'auditor', 'sales_director', 'user']) {
+    app.state.user = { Role: role };
+    for (const showHistory of [true, false]) {
+      const viewerMarkup = app.renderTimerCell(task, showHistory);
+      assert.match(viewerMarkup, /Koreksi lupa ke-2\/7/);
+      assert.match(viewerMarkup, />Koreksi lupa<\/button>/);
+      assert.doesNotMatch(viewerMarkup, /\+ Tambah waktu/);
+    }
+  }
+  assert.doesNotMatch(app.renderTimerCell({ ...task, canUseForgetCorrection: false }, true), />Koreksi lupa<\/button>/);
+});
+
 test('report task filter and weekly bank date inputs are present', () => {
   const app = ui();
   assert.match(html, /id="reportTaskTypeFilter"/);
@@ -594,7 +622,7 @@ function ui() {
     localStorage: { getItem() { return null; } },
     sessionStorage: { getItem() { return null; } }
   };
-  vm.runInNewContext(inlineScript + '\nglobalThis.__ui = { state, REPORT_FORMS, bankUploadPreparation, renderField, updateShipmentItemTotal, bankCalendarMarkup, bankCalendarDayState, chooseBankCalendarDay, revisionChecklistOptions, imagesFromPasteEvent, renderRepeatPhotoRow, renderTaskHistory, renderTaskRow, renderTaskDetail, renderTaskAttachmentCell, renderTaskFileCell, renderTimerCell, renderTimerHistory, taskDeadlineText, sortReportTaskCards, filteredManagerTasks, movedKpiCards, currentDetailTasks, toggleNote, closeNotePasswordDialog, resetImageViewerView, setImageViewerZoom, handleImageViewerWheel, handleImageViewerPointerDown, handleImageViewerPointerMove, endImageViewerPointer, updateAuditBankOptions, handleNoteMentionInput, selectNoteMention, renderNoteMentionText, renderNoteMentionJump, renderNoteReactionControls, renderNoteReactionCounts, taskMatchesFormPeriod, taskMatchesReportPeriod, reportTasksForCurrentUser, renderReportPage, renderRevisionNavigation, jumpToNextRevision, updateTimers, updateSelectedFileCount, removeSelectedReportFile, refreshBankUploadPreparation };', context);
+  vm.runInNewContext(inlineScript + '\nglobalThis.__ui = { state, REPORT_FORMS, bankUploadPreparation, renderField, updateShipmentItemTotal, bankCalendarMarkup, bankCalendarDayState, chooseBankCalendarDay, revisionChecklistOptions, imagesFromPasteEvent, renderRepeatPhotoRow, renderTaskHistory, renderTaskRow, renderTaskDetail, renderTaskAttachmentCell, renderTaskFileCell, renderTimerCell, renderTimerHistory, taskDeadlineText, sortReportTaskCards, filteredManagerTasks, movedKpiCards, currentDetailTasks, toggleNote, closeNotePasswordDialog, resetImageViewerView, setImageViewerZoom, handleImageViewerWheel, handleImageViewerPointerDown, handleImageViewerPointerMove, endImageViewerPointer, imageViewerSelection, updateAuditBankOptions, handleNoteMentionInput, selectNoteMention, renderNoteMentionText, renderNoteMentionJump, renderNoteReactionControls, renderNoteReactionCounts, taskMatchesFormPeriod, taskMatchesReportPeriod, reportTasksForCurrentUser, renderReportPage, renderRevisionNavigation, jumpToNextRevision, updateTimers, updateSelectedFileCount, removeSelectedReportFile, refreshBankUploadPreparation };', context);
   return { ...context.__ui, elements, document: context.document };
 }
 
@@ -617,6 +645,38 @@ test('weekly bank task and its audit show one detail button per reported bank', 
     }
     assert.equal((markup.match(/bri\.pdf/g) || []).length, 4); // name in button attributes and text
   }
+});
+
+test('criticized task labels its Kendala evidence for the task owner', () => {
+  const app = ui();
+  const proof = [{ id: 'voice-1', name: 'kendala.webm', mimeType: 'audio/webm' }];
+  const bank = app.renderTaskAttachmentCell({ taskType: 'laporan_akun_bank', title: 'Laporan akun bank',
+    attachments: { bankAccountProof_mandiri: [{ id: 'photo-1', name: 'foto.jpg', mimeType: 'image/jpeg' }],
+      kendalaProof_mandiri: proof } });
+  assert.match(bank, /Bukti kendala Mandiri/);
+  assert.match(bank, /kendala\.webm/);
+  const daily = app.renderTaskAttachmentCell({ taskType: 'pendapatan_harian',
+    attachments: { kendalaProof: proof } });
+  assert.match(daily, /Bukti kendala/);
+  assert.match(daily, /kendala\.webm/);
+});
+
+test('image popup keeps the clicked attachment number when earlier files include a PDF', () => {
+  const app = ui();
+  const scope = { querySelectorAll() { return buttons; } };
+  const buttons = Array.from({ length: 17 }, (_, index) => ({
+    dataset: { fileId: index === 16 ? 'same-as-16' : 'file-' + index,
+      fileName: index === 0 ? 'statement.pdf' : (index + 1) + '.jpg',
+      fileMime: index === 0 ? 'application/pdf' : 'image/jpeg' },
+    closest() { return scope; }
+  }));
+  buttons[15].dataset.fileId = 'same-as-16';
+  const selection = app.imageViewerSelection(buttons[16]);
+  assert.equal(selection.files.length, 16);
+  assert.equal(selection.index, 15);
+  assert.equal(selection.files[selection.index].displayNumber, 17);
+  assert.equal(selection.files[selection.index].displayTotal, 17);
+  assert.equal(selection.files[selection.index].name, '17.jpg');
 });
 
 test('every task deadline has a visible value even when no deadline is configured', () => {

@@ -11,6 +11,7 @@ const createKpiEngine = new Function('crypto', engineSource + '\nreturn createKp
 const sortSource = source.slice(source.indexOf('function sortReportTasksByDeadline_('), source.indexOf('function sortTasks_('));
 const sortReportTasksByDeadline = new Function('sortTasks_', sortSource + '\nreturn sortReportTasksByDeadline_;')(() => 0);
 const proof = { name: 'proof.jpg', mimeType: 'image/jpeg', size: 1, data: 'data:image/jpeg;base64,YQ==' };
+const voice = { name: 'kendala.webm', mimeType: 'audio/webm', size: 1, data: 'data:audio/webm;base64,YQ==' };
 const people = [
   { Id: 'AUD', Username: 'auditor', Name: 'Auditor', Role: 'auditor', Location: 'all', Active: true },
   { Id: 'KEN', Username: 'kendari', Name: 'Admin Kendari', Role: 'admin_kendari', Location: 'kendari', Active: true },
@@ -65,7 +66,7 @@ test('auditor picks Kendari, Raha, and self across three revision rounds; fourth
   assert.equal(fx.engine.execute('apiGetReportMeta', ['test-jwt']).reportTypes.some(type =>
     type.value === 'audit_revisi'), false);
   const initial = fx.submit('audit_bank_jago', { relatedTaskId: 'ROOT', auditStatus: 'kendala',
-    revisionRecipientId: 'KEN', description: 'Periksa bukti saldo' }, { auditProof: [proof] });
+    revisionRecipientId: 'KEN', description: 'Periksa bukti saldo' }, { auditProof: [proof], kendalaProof: [voice] });
   assert.equal(initial.ok, true, initial.message);
   assert.equal(initial.notificationEventIds.length, 1);
   assert.equal(fx.ctx.tables.reports.at(-1).record.NotificationEvents[0].recipientId, 'KEN');
@@ -80,12 +81,14 @@ test('auditor picks Kendari, Raha, and self across three revision rounds; fourth
     const revision = fx.ctx.tables.tasks.map(row => row.record).find(row => row.TaskType === 'revisi_audit' &&
       JSON.parse(row.PayloadJson).revisionCount === index);
     assert.ok(revision);
+    assert.equal(JSON.parse(revision.AttachmentUrlsJson).kendalaProof[0].mimeType, 'audio/webm');
     if (revisionId) assert.equal(revision.Id, revisionId);
     revisionId = revision.Id;
     assert.equal(JSON.parse(revision.PayloadJson).assigneeUserId, recipientId);
     assert.equal(fx.ctx.tables.tasks.filter(row => row.record.TaskType === 'revisi_audit').length, 1);
     const timer = fx.engine.timerForTest(revision, revision.StartedAt);
-    assert.ok(Math.abs(timer.remainingMs - 24 * 60 * 60 * 1000) <= 1);
+    assert.match(timer.deadlineAt, /T15:59:59\.999Z$/);
+    assert.ok(timer.remainingMs > 24 * 60 * 60 * 1000);
     fx.as(recipientId);
     const recipientMeta = fx.engine.execute('apiGetReportMeta', ['test-jwt']);
     assert.equal(recipientMeta.openTasks.some(row => row.id === revision.Id), true);
@@ -232,7 +235,7 @@ test('linked daily audit reopens the source task with a fresh 24-hour revision t
   assert.equal(fx.engine.execute('apiGetReportMeta', ['test-jwt']).openTasks.find(row => row.id === 'AUDIT').linkedReferenceNumber, 1);
   let auditId = 'AUDIT';
   const checked = fx.submit('audit_harian', { relatedTaskId: 'AUDIT', auditStatus: 'kendala',
-    revisionFields: ['physicalCash'], description: 'Bukti kas perlu diperbaiki' }, { auditProof: [proof] });
+    revisionFields: ['physicalCash'], description: 'Bukti kas perlu diperbaiki' }, { auditProof: [proof], kendalaProof: [voice] });
   assert.equal(checked.ok, true, checked.message);
   assert.equal(fx.task('SOURCE').Status, 'berjalan');
   const revision = JSON.parse(fx.task('SOURCE').PayloadJson).revision;
@@ -241,10 +244,14 @@ test('linked daily audit reopens the source task with a fresh 24-hour revision t
   assert.deepEqual(revision.requiredFields, ['physicalCash']);
   assert.deepEqual(JSON.parse(fx.task('SOURCE').PayloadJson).timerResetHistory.map(entry => entry.count), [1]);
   const timer = fx.engine.timerForTest(fx.task('SOURCE'), revision.startedAt);
-  assert.ok(Math.abs(timer.remainingMs - 24 * 60 * 60 * 1000) <= 1);
+  assert.match(timer.deadlineAt, /T15:59:59\.999Z$/);
+  assert.ok(timer.remainingMs > 24 * 60 * 60 * 1000);
   fx.as('KEN');
   const revisionTask = fx.engine.execute('apiGetReportMeta', ['test-jwt']).openTasks.find(row => row.id === 'SOURCE');
   assert.deepEqual(revisionTask.payload.revision.requiredFields, ['physicalCash']);
+  const evidence = revisionTask.attachments.kendalaProof[0];
+  assert.equal(evidence.mimeType, 'audio/webm');
+  assert.equal(fx.engine.authorizeFile(evidence.id).mimeType, 'audio/webm');
   const resubmitted = fx.submit('pendapatan_harian', { relatedTaskId: 'SOURCE' }, { physicalCash: [proof] });
   assert.equal(resubmitted.ok, true, resubmitted.message);
   assert.equal(fx.task('SOURCE').Status, 'selesai');
@@ -444,9 +451,9 @@ test('revision deadline and timer both pause on Sunday and recipient leave', () 
   assert.equal(monday.pauseReason, 'izin');
   assert.equal(sunday.deadlineAt, tuesday.deadlineAt);
   assert.equal(fx.engine.dateKeyForTest(tuesday.deadlineAt), '2026-06-09');
-  assert.ok(Math.abs(tuesday.remainingMs) <= 1);
-  assert.equal(fx.engine.statusForTest(item, '2026-06-09T04:00:00.000Z', leave), 'tepat_waktu');
-  assert.equal(fx.engine.statusForTest(item, '2026-06-09T04:00:01.000Z', leave), 'meleset');
+  assert.equal(tuesday.deadlineAt, '2026-06-09T15:59:59.999Z');
+  assert.equal(fx.engine.statusForTest(item, '2026-06-09T15:59:59.000Z', leave), 'tepat_waktu');
+  assert.equal(fx.engine.statusForTest(item, '2026-06-09T16:00:00.000Z', leave), 'meleset');
 });
 
 test('kasbon revision reuses its original task and receives a real 24-hour deadline', () => {

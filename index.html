@@ -742,6 +742,12 @@
       font-size: 12px;
     }
 
+    .file-source-button.recording {
+      color: var(--red);
+      background: #fee4e2;
+      border-color: #f9b5ae;
+    }
+
     .file-source-button svg {
       width: 17px;
       height: 17px;
@@ -2783,6 +2789,17 @@
     </form>
   </div>
 
+  <div id="forgetCorrectionDialog" class="info-dialog hidden" role="dialog" aria-modal="true" aria-labelledby="forgetCorrectionTitle">
+    <form id="forgetCorrectionForm" class="info-dialog-card">
+      <h3 id="forgetCorrectionTitle">Koreksi lupa</h3>
+      <p>Fitur ini hanya untuk tugas yang meleset karena lupa dan memiliki tempo paling lama 1 hari. Setiap koreksi menambah tenggat 1 hari. Maksimal 7 kali per pengguna dalam 1 bulan.</p>
+      <p id="forgetCorrectionRemaining" role="status"></p>
+      <label for="forgetCorrectionReason">Keterangan lupa *</label>
+      <textarea id="forgetCorrectionReason" maxlength="500" required></textarea>
+      <div class="inline-actions"><button id="forgetCorrectionSubmit" class="btn btn-primary" type="submit">Tambah 1 hari</button><button id="forgetCorrectionCancel" class="btn btn-ghost" type="button">Batal</button></div>
+    </form>
+  </div>
+
   <div id="imageViewer" class="image-viewer hidden" role="dialog" aria-modal="true" aria-label="Pratinjau gambar">
     <div class="image-viewer-head">
       <span id="imageViewerTitle" class="image-viewer-title">Lampiran gambar</span>
@@ -3085,7 +3102,7 @@
   </section>
   <div id="noteMentionPicker" class="note-mention-picker hidden" role="listbox" aria-label="Pilih pengguna yang ditandai"></div>
 
-  <script src="assets/kpi-bank-upload.js?v=2026-10-14-1"></script>
+  <script src="assets/kpi-bank-upload.js?v=2026-12-05-1"></script>
   <script>
     const DEFAULT_APP_INFORMATION = 'Aturan mainnya sebagai berikut:\n\n' +
       '• Revisi status hanya untuk kesalahan sistem. Wajib sertakan bukti screenshot dan beri penjelasannya ke ana.\n' +
@@ -3093,6 +3110,7 @@
       '• Waktu otomatis berjalan setiap hari. Jika terlambat masuk atau terlambat mengirim absen izin/sakit, waktu tetap berjalan.';
     const bankUploadPreparation = { version: 0, promise: null, result: null, urls: [] };
     const reportFileSelections = new WeakMap();
+    let kendalaRecording = null;
     function preparedUploadLimitText() {
       return byId('reportType').value === 'pendapatan_harian'
         ? 'Maksimal 10 file per bagian foto. Total seluruh lampiran maksimal 10 MB per laporan.'
@@ -3115,6 +3133,7 @@
       managerAssigning: false,
       pendingStatusChange: null,
       pendingTimerTaskId: '',
+      pendingForgetCorrectionTaskId: '',
       dashboard: null,
       reportMeta: null,
       selectedCard: '',
@@ -3632,6 +3651,7 @@
             event.target.hasAttribute('data-audit-bank'))) {
           updateRevisionFormFields();
           updateAuditRevisionChecklist();
+          updateKendalaProofVisibility();
         }
         if (byId('reportType').value === 'laporan_akun_bank') updateBankReportedRanges();
         if (event.target && event.target.dataset.field === 'relatedTaskId' && byId('reportType').value === 'rincian_barang_tiba') {
@@ -3687,6 +3707,8 @@
         if (calendarDay) { chooseBankCalendarDay(calendarDay.dataset.bankCalendarDay); return; }
         const pasteButton = event.target.closest('[data-paste-image]');
         if (pasteButton) { pasteReportImage(pasteButton); return; }
+        const recordButton = event.target.closest('[data-record-kendala]');
+        if (recordButton) { toggleKendalaRecording(recordButton); return; }
         const addButton = event.target.closest('[data-add-shipment-item]');
         const removeButton = event.target.closest('[data-remove-shipment-item]');
         const addSupplierButton = event.target.closest('[data-add-shipment-supplier]');
@@ -3731,9 +3753,11 @@
         } else if (addAuditBankButton) {
           document.querySelector('[data-audit-bank-list]').insertAdjacentHTML('beforeend', renderAuditBankRow());
           updateAuditBankOptions();
+          updateKendalaProofVisibility();
         } else if (removeAuditBankButton) {
           const row = removeAuditBankButton.closest('[data-audit-bank-row]');
           if (document.querySelectorAll('[data-audit-bank-row]').length > 1) {
+            if (kendalaRecording && row.contains(kendalaRecording.input)) stopKendalaRecording(true);
             row.remove();
             refreshBankUploadPreparation();
             updateAuditBankOptions();
@@ -3758,6 +3782,7 @@
       });
       byId('reportForm').addEventListener('submit', submitReport);
       byId('reportForm').addEventListener('reset', function() {
+        stopKendalaRecording(true);
         clearBankUploadPreparation();
         window.setTimeout(function() {
           document.querySelectorAll('[data-file-field]').forEach(function(input) {
@@ -3766,6 +3791,7 @@
           });
           if (usesPreparedReportUploads()) refreshBankUploadPreparation();
           toggleRevisionRecipient();
+          updateKendalaProofVisibility();
           updateBankCashTotal();
           state.bankCalendarField = '';
           updateBankReportedRanges();
@@ -3916,6 +3942,11 @@
       byId('statusReasonCancel').addEventListener('click', function() { byId('statusReasonDialog').classList.add('hidden'); state.pendingStatusChange = null; });
       byId('timerExtendForm').addEventListener('submit', saveManagerTimerExtension);
       byId('timerExtendCancel').addEventListener('click', function() { byId('timerExtendDialog').classList.add('hidden'); state.pendingTimerTaskId = ''; });
+      byId('forgetCorrectionForm').addEventListener('submit', saveForgetCorrection);
+      byId('forgetCorrectionCancel').addEventListener('click', function() {
+        byId('forgetCorrectionDialog').classList.add('hidden');
+        state.pendingForgetCorrectionTaskId = '';
+      });
       byId('imageViewerClose').addEventListener('click', closeImageViewer);
       byId('imageViewerPrev').addEventListener('click', function() { moveImageViewer(-1); });
       byId('imageViewerNext').addEventListener('click', function() { moveImageViewer(1); });
@@ -5606,14 +5637,20 @@
     function renderTaskAttachmentCell(task) {
       const grouped = renderBankTaskAttachments(task);
       if (grouped) return grouped;
-      const files = flattenAttachmentFiles(task.attachments);
-      if (!files.length) {
+      const groups = task.attachments || {};
+      const regular = {};
+      const kendala = {};
+      Object.keys(groups).forEach(function(field) {
+        (field === 'kendalaProof' || field.startsWith('kendalaProof_') ? kendala : regular)[field] = groups[field];
+      });
+      const files = flattenAttachmentFiles(regular);
+      const kendalaFiles = flattenAttachmentFiles(kendala);
+      if (!files.length && !kendalaFiles.length) {
         return '<span class="muted">-</span>';
       }
-
-      return renderAttachmentDisclosureFromFiles(files, {
-        textOnly: isOwnerOnlyTaskFile(task) && !isCurrentUserOwner()
-      });
+      const textOnly = isOwnerOnlyTaskFile(task) && !isCurrentUserOwner();
+      return renderAttachmentDisclosureFromFiles(files, { textOnly: textOnly }) +
+        renderAttachmentDisclosureFromFiles(kendalaFiles, { label: 'Bukti kendala', textOnly: textOnly });
     }
 
     function renderTaskFileCell(task) {
@@ -5687,6 +5724,11 @@
           return all.concat(Array.isArray(groups[field]) ? groups[field] : []);
         }, []);
         if (files.length) rendered.push(renderAttachmentDisclosureFromFiles(files, { label: labels[bank] }));
+        const kendalaField = 'kendalaProof_' + bank;
+        used[kendalaField] = true;
+        const kendalaFiles = Array.isArray(groups[kendalaField]) ? groups[kendalaField] : [];
+        if (kendalaFiles.length) rendered.push(renderAttachmentDisclosureFromFiles(kendalaFiles,
+          { label: 'Bukti kendala ' + labels[bank] }));
       });
       const otherFiles = Object.keys(groups).reduce(function(all, field) {
         return used[field] ? all : all.concat(Array.isArray(groups[field]) ? groups[field] : []);
@@ -5747,14 +5789,8 @@
       const selected = attachmentDescriptorFromButton(button);
       selected.id = String(fileId || selected.id || '');
       if (isImageAttachment(selected)) {
-        const images = attachmentButtonsInScope(button)
-          .map(attachmentDescriptorFromButton)
-          .filter(isImageAttachment);
-        const files = images.length ? images : [selected];
-        const selectedIndex = Math.max(0, files.findIndex(function(file) {
-          return file.id === selected.id;
-        }));
-        openImageViewer(files, selectedIndex);
+        const selection = imageViewerSelection(button);
+        openImageViewer(selection.files.length ? selection.files : [selected], selection.index);
         return;
       }
 
@@ -5793,20 +5829,27 @@
         });
     }
 
+    function imageViewerSelection(button) {
+      const buttons = attachmentButtonsInScope(button);
+      const files = buttons.map(function(entry, position) {
+        return Object.assign(attachmentDescriptorFromButton(entry), {
+          displayNumber: position + 1, displayTotal: buttons.length
+        });
+      }).filter(isImageAttachment);
+      return { files: files, index: Math.max(0, buttons.filter(function(entry) {
+        return isImageAttachment(attachmentDescriptorFromButton(entry));
+      }).indexOf(button)) };
+    }
+
     function openImageViewer(files, index) {
-      const unique = [];
-      (files || []).forEach(function(file) {
-        if (file && file.id && !unique.some(function(entry) { return entry.id === file.id; })) {
-          unique.push(file);
-        }
-      });
-      if (!unique.length) {
+      const images = (files || []).filter(function(file) { return file && file.id; });
+      if (!images.length) {
         toast('Gambar tidak tersedia.');
         return;
       }
 
-      state.imageViewerFiles = unique;
-      state.imageViewerIndex = Math.min(Math.max(Number(index || 0), 0), unique.length - 1);
+      state.imageViewerFiles = images;
+      state.imageViewerIndex = Math.min(Math.max(Number(index || 0), 0), images.length - 1);
       state.imageViewerPreviousOverflow = document.body.style.overflow || '';
       document.body.style.overflow = 'hidden';
       byId('imageViewer').classList.remove('hidden');
@@ -5822,10 +5865,12 @@
 
       state.imageViewerIndex = (state.imageViewerIndex + files.length) % files.length;
       const file = files[state.imageViewerIndex];
+      const requestNumber = state.imageViewerRequest = (state.imageViewerRequest || 0) + 1;
       const image = byId('imageViewerImage');
       const loading = byId('imageViewerLoading');
       byId('imageViewerTitle').textContent = file.name || 'Lampiran gambar';
-      byId('imageViewerCounter').textContent = (state.imageViewerIndex + 1) + ' / ' + files.length;
+      byId('imageViewerCounter').textContent = (file.displayNumber || state.imageViewerIndex + 1) +
+        ' / ' + (file.displayTotal || files.length);
       byId('imageViewerPrev').disabled = files.length <= 1;
       byId('imageViewerNext').disabled = files.length <= 1;
       resetImageViewerView();
@@ -5849,19 +5894,19 @@
           const current = state.imageViewerFiles[state.imageViewerIndex];
           const loaded = response.file || {};
           const url = blobUrlFromBase64(loaded.data || '', loaded.mimeType || file.mimeType || 'image/jpeg');
-          if (byId('imageViewer').classList.contains('hidden') || !current || current.id !== requestedId) {
+          if (byId('imageViewer').classList.contains('hidden') || requestNumber !== state.imageViewerRequest || !current || current !== file) {
             URL.revokeObjectURL(url);
             return;
           }
           state.imageViewerUrls[requestedId] = url;
-          byId('imageViewerTitle').textContent = loaded.name || file.name || 'Lampiran gambar';
+          byId('imageViewerTitle').textContent = file.name || loaded.name || 'Lampiran gambar';
           image.src = url;
           image.classList.remove('hidden');
           loading.classList.add('hidden');
         })
         .catch(function(error) {
           const current = state.imageViewerFiles[state.imageViewerIndex];
-          if (current && current.id === requestedId) {
+          if (current === file && requestNumber === state.imageViewerRequest) {
             loading.textContent = 'Gambar gagal dimuat.';
           }
           showError(error);
@@ -6289,9 +6334,19 @@
             data-remaining="${Number(timer.calendarRemainingMs == null ? timer.remainingMs || 0 : timer.calendarRemainingMs)}"></span>
         `;
       }
-      if (!showHistory || !task.id) return timerText;
-      if (state.dashboard && state.dashboard.canEditTaskTimer && task.status === 'berjalan' && !timer.noDeadline)
+      const correction = task.forgetCorrection;
+      if (correction && Number(correction.number) > 0)
+        timerText += '<br><small class="muted">Koreksi lupa ke-' + Number(correction.number) + '/7' +
+          (correction.month ? ' (' + escapeHtml(correction.month) + ')' : '') + '</small>';
+      if (!task.id) return timerText;
+      const canExtend = state.user && (state.user.Role === 'manager' || state.user.Role === 'owner');
+      if (canExtend && task.status === 'berjalan' && !timer.noDeadline)
         timerText += '<br><button class="btn btn-mini btn-ghost" type="button" onclick="openTimerExtension(\'' + escapeAttr(task.id) + '\')">+ Tambah waktu</button>';
+      if (task.canUseForgetCorrection && task.status === 'berjalan' &&
+          task.kpiStatus === 'meleset' && !timer.noDeadline && !timer.isPaused &&
+          Number(task.timeLimitHours) > 0 && Number(task.timeLimitHours) <= 24)
+        timerText += '<br><button class="btn btn-mini btn-ghost" type="button" onclick="openForgetCorrection(\'' + escapeAttr(task.id) + '\', this)">Koreksi lupa</button>';
+      if (!showHistory) return timerText;
       const history = state.timerHistoryCache[task.id];
       return timerText + `<details class="timer-history" ${state.timerHistoryOpen[task.id] ? 'open' : ''}>
         <summary data-timer-history-task="${escapeAttr(task.id)}">Riwayat waktu</summary>
@@ -6319,7 +6374,9 @@
           detail = 'Deadline ' + formatDate(event.previousDeadlineAt) + ' → ' + formatDate(event.deadlineAt);
         }
         if (event.kind === 'manual_added') {
-          title = 'Manager menambah waktu: +' + formatHistoryDuration(event.addedMs);
+          title = event.correctionKind === 'forget_correction'
+            ? 'Koreksi lupa ke-' + Number(event.correctionNumber || 0) + '/7: +1 hari'
+            : 'Manager menambah waktu: +' + formatHistoryDuration(event.addedMs);
           detail = 'Oleh ' + String(event.by || 'Manager') + (event.reason ? ' · ' + event.reason : '') +
             (event.deadlineAt ? ' · Deadline ' + formatDate(event.deadlineAt) : '');
         }
@@ -6603,7 +6660,7 @@
     }
 
     function openTimerExtension(taskId) {
-      if (!state.user || state.user.Role !== 'manager') return;
+      if (!state.user || (state.user.Role !== 'manager' && state.user.Role !== 'owner')) return;
       state.pendingTimerTaskId = taskId;
       byId('timerExtendForm').reset();
       byId('timerExtendDialog').classList.remove('hidden');
@@ -6630,8 +6687,48 @@
         byId('timerExtendDialog').classList.add('hidden');
         state.pendingTimerTaskId = '';
         delete state.timerHistoryCache[taskId];
-        toast(response.message || 'Waktu ditambah.'); loadDashboard();
+        toast(response.message || 'Waktu ditambah.');
+        if (state.page === 'laporan') loadReportMeta();
+        else loadDashboard();
       }).catch(showError).finally(function() { button.disabled = false; });
+    }
+
+    async function openForgetCorrection(taskId, button) {
+      if (!state.user) return;
+      if (button) button.disabled = true;
+      try {
+        const quota = await api('apiGetForgetCorrectionQuota', state.token, taskId);
+        const parts = String(quota.month || '').split('-');
+        const month = MONTH_LABELS[Number(parts[1]) - 1] || quota.month;
+        state.pendingForgetCorrectionTaskId = taskId;
+        byId('forgetCorrectionForm').reset();
+        byId('forgetCorrectionRemaining').textContent = 'Sisa kesempatan ' +
+          (quota.assigneeName || 'pengguna') + ' pada ' + month + ' ' + (parts[0] || '') + ': ' +
+          Number(quota.remaining || 0) + ' dari 7 (sudah digunakan ' + Number(quota.used || 0) + ').';
+        byId('forgetCorrectionSubmit').disabled = Number(quota.remaining || 0) <= 0;
+        byId('forgetCorrectionDialog').classList.remove('hidden');
+        if (Number(quota.remaining || 0) > 0) byId('forgetCorrectionReason').focus();
+      } catch (error) { showError(error); }
+      finally { if (button) button.disabled = false; }
+    }
+
+    async function saveForgetCorrection(event) {
+      event.preventDefault();
+      const taskId = state.pendingForgetCorrectionTaskId;
+      const reason = byId('forgetCorrectionReason').value.trim();
+      if (!taskId || !reason) { toast('Isi keterangan lupa.'); return; }
+      const button = byId('forgetCorrectionSubmit');
+      button.disabled = true;
+      try {
+        const response = await api('apiApplyForgetCorrection', state.token, taskId, reason);
+        byId('forgetCorrectionDialog').classList.add('hidden');
+        state.pendingForgetCorrectionTaskId = '';
+        delete state.timerHistoryCache[taskId];
+        toast(response.message || 'Koreksi lupa tersimpan.');
+        if (state.page === 'laporan') await loadReportMeta();
+        else await loadDashboard();
+      } catch (error) { showError(error); }
+      finally { button.disabled = false; }
     }
 
     function startTimers() {
@@ -6921,6 +7018,7 @@
     }
 
     function renderReportForm() {
+      stopKendalaRecording(true);
       clearBankUploadPreparation();
       state.bankCalendarField = '';
       const type = byId('reportType').value;
@@ -6930,7 +7028,15 @@
       state.auditBankSeq = 0;
       state.investorCheckSeq = 0;
       state.repeatPhotoSeq = 0;
-      const renderedFields = config.map(renderField);
+      const renderedFields = config.flatMap(function(field) {
+        const rendered = [renderField(field)];
+        if (field.field === 'auditStatus' && field.kind === 'select') rendered.push(renderField({
+          kind: 'file', field: 'kendalaProof', label: 'Lampiran bukti kendala (opsional)',
+          multiple: true, max: 10, maxTotalMb: 10,
+          accept: 'image/*,application/pdf,audio/webm,audio/mp4,audio/ogg,audio/mpeg,audio/wav'
+        }));
+        return rendered;
+      });
       if (type === 'laporan_akun_bank') {
         const bankIndex = config.findIndex(function(field) { return field.field === 'bankName'; });
         if (bankIndex >= 0) renderedFields.splice(bankIndex, 3,
@@ -6952,6 +7058,7 @@
       updateRevisionFormFields();
       updateBankReportedRanges();
       updateAuditRevisionChecklist();
+      updateKendalaProofVisibility();
     }
 
     function syncCurrentReportTaskOptions() {
@@ -7004,6 +7111,22 @@
         box.dataset.location = location;
       }
       box.hidden = document.querySelector('[data-field="auditStatus"]')?.value !== 'kendala';
+    }
+
+    function updateKendalaProofVisibility() {
+      document.querySelectorAll('[data-kendala-proof]').forEach(function(wrapper) {
+        const row = wrapper.closest('[data-audit-bank-row]');
+        const status = row ? row.querySelector('[data-audit-status]') :
+          document.querySelector('[data-field="auditStatus"]');
+        const visible = Boolean(status && status.value === 'kendala');
+        if (!visible && !wrapper.hidden) {
+          const input = wrapper.querySelector('[data-file-field]');
+          if (input) { input.value = ''; updateSelectedFileCount(input); }
+          if (kendalaRecording && kendalaRecording.input === input) stopKendalaRecording(true);
+        }
+        wrapper.hidden = !visible;
+      });
+      if (usesPreparedReportUploads()) refreshBankUploadPreparation();
     }
 
     function updateRevisionFormFields() {
@@ -7314,6 +7437,7 @@
           <div class="field"><label>Status audit *</label><select data-audit-status required><option value="">Pilih status</option><option value="aman">Aman</option><option value="kendala">Kendala</option></select></div>
           <div class="field full revision-checklist" data-revision-checklist hidden><strong>Bagian laporan yang perlu direvisi *</strong><small>Centang hanya bagian yang harus diperbaiki oleh Admin Kendari.</small><div data-revision-options>${revisionChecklistOptions('laporan_akun_bank', 'kendari')}</div></div>
           ${renderField({ kind: 'file', field: 'auditProofRow_' + key, label: 'Bukti hasil pemeriksaan', required: true, multiple: true, max: 10, accept: 'image/*,application/pdf' })}
+          ${renderField({ kind: 'file', field: 'kendalaProofRow_' + key, label: 'Lampiran bukti kendala (opsional)', multiple: true, max: 10, maxTotalMb: 10, accept: 'image/*,application/pdf,audio/webm,audio/mp4,audio/ogg,audio/mpeg,audio/wav' })}
           <div class="field full"><label>Keterangan bank ini</label><textarea data-audit-description></textarea></div>
         </div>
       </section>`;
@@ -7465,8 +7589,9 @@
         const maxFiles = field.multiple ? Number(field.max || 10) : 1;
         const maxTotalMb = field.maxTotalMb || (field.multiple ? maxFiles : 8);
         const pdfOnly = field.field === 'bankStatement';
+        const kendalaProof = /^kendalaProof(?:Row_\d+)?$/.test(field.field);
         return `
-          <div class="field${full}">
+          <div class="field${full}" ${kendalaProof ? 'data-kendala-proof hidden' : ''}>
             <label>${escapeHtml(field.label)}${field.required ? ' *' : ''}</label>
             <input id="${escapeAttr(storageId)}" class="visually-hidden-file" data-file-field="${escapeAttr(field.field)}" type="file" ${field.multiple ? 'multiple' : ''} ${required} accept="${escapeAttr(field.accept || '')}">
             ${pdfOnly ? '' : `<input id="${escapeAttr(cameraId)}" class="visually-hidden-file" data-camera-for="${escapeAttr(field.field)}" type="file" accept="image/*" capture="environment">`}
@@ -7480,6 +7605,7 @@
                 Buka file
               </label>
               ${pdfOnly ? '' : `<button class="btn btn-ghost file-source-button" type="button" data-paste-image="${escapeAttr(field.field)}">Tempel gambar</button>`}
+              ${kendalaProof ? `<button class="btn btn-ghost file-source-button" type="button" data-record-kendala="${escapeAttr(field.field)}">Rekam suara</button>` : ''}
             </div>
             <div class="selected-file-count" data-file-count="${escapeAttr(field.field)}">Belum ada file dipilih.</div>
             <div class="file-hint">Maksimal ${maxFiles} file dengan total ukuran maksimal ${maxTotalMb} MB per bagian. File besar dikompresi otomatis sebelum dikirim.</div>
@@ -7701,6 +7827,7 @@
     }
 
     async function collectReportPayload() {
+      if (kendalaRecording) throw new Error('Berhenti merekam suara sebelum mengirim laporan.');
       const type = byId('reportType').value;
       const fields = {};
       Array.prototype.forEach.call(document.querySelectorAll('[data-field]'), function(input) {
@@ -7750,6 +7877,10 @@
           if (status === 'kendala' && !revisionFields.length) throw new Error('Centang bagian laporan bank yang perlu direvisi.');
           selected.add(bankName);
           auditFileFields[fileInput.dataset.fileField] = 'auditProof_' + bankName;
+          if (status === 'kendala') {
+            const kendalaInput = row.querySelector('[data-kendala-proof] [data-file-field]');
+            auditFileFields[kendalaInput.dataset.fileField] = 'kendalaProof_' + bankName;
+          }
           return { bankName: bankName, auditStatus: status, revisionFields: revisionFields,
             description: row.querySelector('[data-audit-description]').value.trim() };
         });
@@ -7821,6 +7952,9 @@
     }
 
     function findFileConfig(type, fieldName) {
+      if (fieldName === 'kendalaProof' || type === 'audit_pekanan' && /^kendalaProofRow_\d+$/.test(String(fieldName || ''))) {
+        return { field: fieldName, label: 'Lampiran bukti kendala', multiple: true, max: 10, maxTotalMb: 10 };
+      }
       if (type === 'audit_pekanan' && /^auditProofRow_\d+$/.test(String(fieldName || ''))) {
         return { field: fieldName, label: 'Bukti hasil pemeriksaan', multiple: true, max: 10, maxTotalMb: 10 };
       }
@@ -7997,6 +8131,65 @@
       promise.catch(function() {});
       bankUploadPreparation.promise = promise;
       return promise;
+    }
+
+    async function toggleKendalaRecording(button) {
+      if (kendalaRecording) {
+        if (kendalaRecording.button === button) stopKendalaRecording(false);
+        else toast('Selesaikan rekaman suara yang sedang berjalan.');
+        return;
+      }
+      if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+        toast('Browser ini belum mendukung rekam suara. Gunakan Buka file untuk memilih audio.');
+        return;
+      }
+      const input = button.closest('.field').querySelector('[data-file-field]');
+      button.disabled = true;
+      let stream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (!input.isConnected || button.closest('.field').hidden) {
+          stream.getTracks().forEach(function(track) { track.stop(); });
+          return;
+        }
+        const mime = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'].find(function(type) {
+          return MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(type);
+        });
+        const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+        const session = { recorder: recorder, stream: stream, button: button, input: input, chunks: [], discard: false, timer: null };
+        kendalaRecording = session;
+        recorder.ondataavailable = function(event) { if (event.data?.size) session.chunks.push(event.data); };
+        recorder.onstop = function() {
+          window.clearTimeout(session.timer);
+          stream.getTracks().forEach(function(track) { track.stop(); });
+          button.textContent = 'Rekam suara';
+          button.classList.remove('recording');
+          if (kendalaRecording === session) kendalaRecording = null;
+          if (session.discard || !input.isConnected || !session.chunks.length) return;
+          const type = String(recorder.mimeType || session.chunks[0].type || 'audio/webm').split(';')[0];
+          const ext = { 'audio/mp4': 'm4a', 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/wav': 'wav' }[type] || 'webm';
+          const file = new File(session.chunks, 'bukti-kendala-' + Date.now() + '.' + ext, { type: type });
+          mergeFileSelection(input, [file], 10, 10);
+          if (usesPreparedReportUploads()) refreshBankUploadPreparation();
+        };
+        recorder.onerror = function() { stopKendalaRecording(true); toast('Rekaman suara gagal.'); };
+        recorder.start();
+        button.textContent = 'Berhenti rekam';
+        button.classList.add('recording');
+        session.timer = window.setTimeout(function() { stopKendalaRecording(false); }, 120000);
+      } catch (error) {
+        if (stream) stream.getTracks().forEach(function(track) { track.stop(); });
+        kendalaRecording = null;
+        showError(error);
+      }
+      finally { button.disabled = false; }
+    }
+
+    function stopKendalaRecording(discard) {
+      const session = kendalaRecording;
+      if (!session) return;
+      session.discard = Boolean(discard);
+      if (session.recorder.state !== 'inactive') session.recorder.stop();
     }
 
     function readFiles(files, maxTotalMb) {
